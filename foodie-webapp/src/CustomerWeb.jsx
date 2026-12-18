@@ -52,6 +52,8 @@ import dish9 from './assets/dish9.jpg';
 import dish10 from './assets/dish10.jpg';
 import dish11 from './assets/dish11.jpg';
 import dish12 from './assets/dish12.jpg';
+import item9Img from './assets/item9.jpg';
+
 
 import grocery1 from './assets/grocery1.jpg';
 import grocery2 from './assets/grocery2.jpg';
@@ -2996,14 +2998,14 @@ const [referralHistory, setReferralHistory] = useState(() => {
     {[
       { label: 'Fresh Vegetables', cat: 'Fresh Vegetables', imgKey: 'item1' },
       { label: 'Fresh Fruits', cat: 'Fruits', imgKey: 'item2' },
-      { label: 'Sweets & Bakery Items', cat: 'Sweets & Bakery', imgKey: 'item9' },
+      { label: 'Sweets & Bakery Items', cat: 'Sweets & Bakery', imgSrc: item9Img || getAssetImg('item9') || sweet1 },
       { label: 'Meat and Seafood', cat: 'Meat & Seafood', imgKey: 'item4' },
       { label: 'Grocery', cat: 'Grocery', imgKey: 'item3' },
       { label: 'Food', cat: 'Food', imgKey: 'item7' },
       { label: 'Medicine', cat: 'Medicine', imgKey: 'item6' },
       { label: 'Puja Samagri', cat: 'Puja Samagri', imgKey: 'item5' },
     ].map((item) => {
-      const resolvedSrc = getAssetImg(item.imgKey) || heroImg || FALLBACK_FOOD_IMG;
+      const resolvedSrc = item.imgSrc || getAssetImg(item.imgKey) || heroImg || FALLBACK_FOOD_IMG;
 
       return (
         <button
