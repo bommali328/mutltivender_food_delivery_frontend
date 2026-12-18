@@ -32,9 +32,10 @@ import {
 } from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
 import L from 'leaflet';
-import { MapContainer, TileLayer, Marker, Polyline, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Polyline, Popup, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import { jsPDF } from 'jspdf';
+
 
 import heroImg from './assets/hero.png';
 import logoImg from './assets/logo.png';
