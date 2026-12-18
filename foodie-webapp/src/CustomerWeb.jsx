@@ -78,17 +78,30 @@ const loadRazorpayCheckoutScript = () =>
       'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
     );
     if (existing) {
-      existing.addEventListener('load', () => resolve(window.Razorpay));
-      existing.addEventListener('error', () => reject(new Error('Failed to load Razorpay SDK')));
+      if (existing.dataset.loaded === 'true' && window.Razorpay) {
+        resolve(window.Razorpay);
+        return;
+      }
+      const onLoad = () => {
+        existing.dataset.loaded = 'true';
+        resolve(window.Razorpay);
+      };
+      const onError = () => reject(new Error('Failed to load Razorpay SDK'));
+      existing.addEventListener('load', onLoad, { once: true });
+      existing.addEventListener('error', onError, { once: true });
       return;
     }
     const script = document.createElement('script');
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
-    script.onload = () => resolve(window.Razorpay);
+    script.onload = () => {
+      script.dataset.loaded = 'true';
+      resolve(window.Razorpay);
+    };
     script.onerror = () => reject(new Error('Failed to load Razorpay SDK'));
     document.body.appendChild(script);
   });
+
 
 const verifyRazorpaySignatureOnBackend = async (paymentResponse, extraData = {}) => {
   const res = await fetch(`${API_BASE_URL}/api/payments/verify`, {
@@ -185,47 +198,45 @@ const STORE_SLIDE_SETS = {
 
 const getMenuItemVariants = (item, shopCategory = '') => {
   const basePrice = Number(item?.price || 0);
-  const combined = `${item?.category || ''} ${item?.mealSection || ''} ${item?.itemName || item?.name || ''} ${shopCategory || ''}`.toUpperCase();
-
+  const p1Kg = Number(item?.price1Kg ?? item?.price_1kg ?? 0);
   const p500 = Number(item?.price500g ?? item?.price_500g ?? 0);
   const p250 = Number(item?.price250g ?? item?.price_250g ?? 0);
   const p100 = Number(item?.price100g ?? item?.price_100g ?? 0);
-  const p1Kg = Number(item?.price1Kg ?? item?.price_1kg ?? 0);
   const pHalf = Number(item?.halfPlatePrice ?? item?.half_plate_price ?? 0);
 
-  const ownerAddedGrams = p500 > 0 || p250 > 0 || p100 > 0 || p1Kg > 0 || Boolean(item?.hasCustomVariants);
-  const isSweetOrSnack =
-    combined.includes('SWEET') ||
-    combined.includes('SNACK') ||
-    combined.includes('LADDU') ||
-    combined.includes('HALWA');
+  // Shop owner explicitly weight/gram prices set chestene variants chupinchali
+  const gramVariants = [];
+  if (p1Kg > 0) gramVariants.push({ key: '1KG', label: '1 kg', price: p1Kg });
+  if (p500 > 0) gramVariants.push({ key: '500G', label: '500 grams', price: p500 });
+  if (p250 > 0) gramVariants.push({ key: '250G', label: '250 grams', price: p250 });
+  if (p100 > 0) gramVariants.push({ key: '100G', label: '100 grams', price: p100 });
 
-  if (ownerAddedGrams || isSweetOrSnack) {
-    const ref500 =
-      p500 > 0
-        ? p500
-        : p1Kg > 0
-        ? Math.max(10, Math.round((p1Kg * 0.5) / 5) * 5)
-        : Math.max(10, Math.round((basePrice * 0.5) / 5) * 5);
-    const ref250 = p250 > 0 ? p250 : Math.max(10, Math.round((ref500 * 0.5) / 5) * 5);
-    const ref100 = p100 > 0 ? p100 : Math.max(5, Math.round((ref250 * 0.4) / 5) * 5);
-
-    return [
-      { key: '500G', label: '500 grams', price: ref500 },
-      { key: '250G', label: '250 grams', price: ref250 },
-      { key: '100G', label: '100 grams', price: ref100 },
-    ];
+  if (gramVariants.length > 0) {
+    return gramVariants;
   }
 
-  if (pHalf > 0) {
+  // Shop owner half-plate price set chestene Full/Half chupinchali
+  if (pHalf > 0 && basePrice > 0) {
     return [
       { key: 'FULL', label: 'Full Plate', price: basePrice },
       { key: 'HALF', label: 'Half Plate', price: pHalf },
     ];
   }
 
+  // Optional: backend variants array/object vachina support
+  if (Array.isArray(item?.variants) && item.variants.length > 0) {
+    return item.variants
+      .map((v, i) => ({
+        key: String(v?.key || v?.label || `V_${i}`),
+        label: String(v?.label || v?.name || v?.key || 'Variant'),
+        price: Number(v?.price || 0),
+      }))
+      .filter((v) => v.price > 0);
+  }
+
   return [];
 };
+
 
 const calculateDistanceKm = (lat1, lon1, lat2, lon2) => {
   if (!lat1 || !lon1 || !lat2 || !lon2) return 2.0;
@@ -774,6 +785,26 @@ const addressTileLayerRef = useRef(null);
   useEffect(() => {
     localStorage.setItem('foodiee_web_scratch_cards', JSON.stringify(scratchCards));
   }, [scratchCards]);
+const [referralHistory, setReferralHistory] = useState(() => {
+    try {
+      const saved = localStorage.getItem('foodiee_web_referrals');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('foodiee_web_referrals', JSON.stringify(referralHistory));
+    } catch {}
+  }, [referralHistory]);
+
+  const totalReferralsCount = referralHistory.length;
+  const totalReferralAmount = referralHistory.reduce(
+    (sum, r) => sum + Number(r?.amount ?? 20),
+    0
+  );
 
   const [notifications, setNotifications] = useState([
     {
@@ -807,10 +838,146 @@ const addressTileLayerRef = useRef(null);
   const [chatMessages, setChatMessages] = useState([
     { sender: 'support', text: 'Hello! How can we help you on Foodiee Web today?' },
   ]);
-    const [inputMsg, setInputMsg] = useState('');
+     const [inputMsg, setInputMsg] = useState('');
 
-   const syncCustomerOrdersAndWallet = async (targetMobile = address?.mobile) => {
+  const [isCustomerLoggedIn, setIsCustomerLoggedIn] = useState(() => {
+    try {
+      return localStorage.getItem('foodiee_web_logged_in') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [authName, setAuthName] = useState('');
+  const [authMobile, setAuthMobile] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
+  const [pendingCheckoutAfterAuth, setPendingCheckoutAfterAuth] = useState(false);
+
+  const saveCustomerToDatabase = async ({ name, mobile, password = '', mode = 'login' }) => {
+    const cleanMob = String(mobile || '').replace(/\D/g, '').slice(-10);
+    const cleanName = String(name || 'Customer').trim() || 'Customer';
+
+    const primaryUrl = mode === 'register' ? '/api/auth/register' : '/api/customer/profile';
+    const primaryMethod = mode === 'register' ? 'POST' : 'PUT';
+
+    const res = await fetch(`${API_BASE_URL}${primaryUrl}`, {
+      method: primaryMethod,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: cleanName,
+        fullName: cleanName,
+        mobile: cleanMob,
+        role: 'customer',
+        ...(password ? { password } : {}),
+      }),
+    });
+
+    if (!res.ok) {
+      const fallbackRes = await fetch(`${API_BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mobile: cleanMob,
+          fullName: cleanName,
+          role: 'customer',
+          ...(password ? { password } : {}),
+        }),
+      });
+      if (!fallbackRes.ok) {
+        throw new Error('Failed to save customer in DB');
+      }
+    }
+  };
+
+  const handleCustomerAuthSubmit = async (e) => {
+    e?.preventDefault?.();
+    const cleanMob = String(authMobile || '').replace(/\D/g, '').slice(-10);
+    const cleanName = String(authName || address?.name || 'Customer').trim();
+
+    if (!/^\d{10}$/.test(cleanMob)) {
+      toast.error('Enter a valid 10-digit mobile number');
+      return;
+    }
+    if (authMode === 'register' && !cleanName) {
+      toast.error('Please enter your name');
+      return;
+    }
+
+    setIsAuthSubmitting(true);
+    try {
+      await saveCustomerToDatabase({
+        name: cleanName || 'Customer',
+        mobile: cleanMob,
+        password: authPassword,
+        mode: authMode,
+      });
+
+      const updatedAddr = {
+        ...address,
+        name: cleanName || address?.name || 'Customer',
+        mobile: cleanMob,
+      };
+
+      setAddress(updatedAddr);
+      setNewAddressInput(updatedAddr);
+      setEditableAddress(updatedAddr);
+      setIsCustomerLoggedIn(true);
+      setShowAuthModal(false);
+      setAuthPassword('');
+
+      localStorage.setItem('foodiee_web_logged_in', 'true');
+      localStorage.setItem('foodiee_web_active_address', JSON.stringify(updatedAddr));
+
+      setBackendOrders([]);
+      setPaymentHistory([]);
+      localStorage.removeItem('foodiee_web_orders');
+      localStorage.removeItem('foodiee_web_wallet_history');
+      await syncCustomerOrdersAndWallet(cleanMob);
+
+      if (pendingCheckoutAfterAuth) {
+        setPendingCheckoutAfterAuth(false);
+        setIsPaymentScreen(true);
+      }
+
+      toast.success('Login saved to database & synced!');
+    } catch (err) {
+      console.error('Auth DB error:', err);
+      toast.error('Database login save failed. Check API.');
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
+
+  const handleCustomerSignOut = () => {
+    setIsCustomerLoggedIn(false);
+    setShowAuthModal(false);
+    setPendingCheckoutAfterAuth(false);
+    setIsPaymentScreen(false);
+    setCart([]);
+    setBackendOrders([]);
+    setPaymentHistory([]);
+    setWalletBalance(0);
+    localStorage.removeItem('foodiee_web_logged_in');
+    localStorage.removeItem('foodiee_web_orders');
+    localStorage.removeItem('foodiee_web_wallet');
+    localStorage.removeItem('foodieewallet');
+    localStorage.removeItem('foodiee_web_wallet_history');
+    toast.success('Signed out');
+  };
+
+    const syncCustomerOrdersAndWallet = async (targetMobile = address?.mobile) => {
     const cleanMob = String(targetMobile || '').replace(/\D/g, '').slice(-10);
+
+    if (!/^\d{10}$/.test(cleanMob)) return;
+
+    if (!isCustomerLoggedIn) {
+      setBackendOrders([]);
+      setPaymentHistory([]);
+      setWalletBalance(0);
+      return;
+    }
 
     try {
       const savedLocalOrders = JSON.parse(localStorage.getItem('foodiee_web_orders') || '[]');
@@ -819,10 +986,10 @@ const addressTileLayerRef = useRef(null);
       }
     } catch {}
 
-    if (!/^\d{10}$/.test(cleanMob)) return;
-
-    try {
-      const orderRes = await fetch(`${API_BASE_URL}/api/orders/customer/${cleanMob}`);
+        try {
+      const orderRes = await fetch(`${API_BASE_URL}/api/orders/customer/${cleanMob}`, {
+        cache: 'no-store',
+      });
       if (orderRes.ok) {
         const raw = await orderRes.json();
         const list = Array.isArray(raw) ? raw : raw?.orders || raw?.data || [];
@@ -855,15 +1022,58 @@ const addressTileLayerRef = useRef(null);
           } catch {}
         }
 
+
         const txList = Array.isArray(wData?.transactions)
           ? wData.transactions
           : Array.isArray(wData?.history)
           ? wData.history
           : null;
-        if (txList) {
-          setPaymentHistory(txList);
+               if (txList) {
+          const normalizedTx = txList.map((tx, idx) => {
+            const rawType = String(
+              tx?.type ?? tx?.transactionType ?? tx?.direction ?? ''
+            ).toUpperCase();
+            const rawAmount =
+              tx?.amount ?? tx?.txnAmount ?? tx?.value ?? tx?.credit ?? tx?.debit ?? 0;
+            const parsedAmount = Number(rawAmount);
+            const isCredit =
+              rawType.includes('CREDIT') ||
+              rawType.includes('REFUND') ||
+              rawType.includes('CASHBACK') ||
+              rawType.includes('TOPUP') ||
+              (rawType === '' && Number.isFinite(parsedAmount) && parsedAmount > 0);
+
+            const methodLabel =
+              tx?.method ??
+              tx?.reason ??
+              tx?.description ??
+              tx?.remark ??
+              (isCredit ? 'Wallet Credit' : 'Wallet Debit');
+
+            const rawDate =
+              tx?.date ?? tx?.createdAt ?? tx?.timestamp ?? tx?.updatedAt ?? '';
+            const parsedDate = rawDate ? new Date(rawDate) : null;
+            const formattedDate =
+              parsedDate && !Number.isNaN(parsedDate.getTime())
+                ? parsedDate.toLocaleString()
+                : String(rawDate || 'Recent');
+
+            return {
+              id: tx?.id ?? tx?.transactionId ?? tx?.referenceId ?? `tx_${idx}`,
+              type: isCredit ? 'CREDIT' : 'DEBIT',
+              method: String(methodLabel),
+              amount: Number.isFinite(parsedAmount) ? Math.abs(parsedAmount) : 0,
+              date: formattedDate,
+              status: tx?.status || 'Success',
+            };
+          });
+
+          setPaymentHistory(normalizedTx);
           try {
-            localStorage.setItem('foodiee_web_wallet_history', JSON.stringify(txList));
+            localStorage.setItem(
+              'foodiee_web_wallet_history',
+              JSON.stringify(normalizedTx)
+            );
           } catch {}
         }
       }
@@ -871,6 +1081,7 @@ const addressTileLayerRef = useRef(null);
       console.error('Wallet fetch error:', err);
     }
   };
+
 
   const creditWalletInDb = async (mobile, amount, reason, refId) => {
     const cleanMob = String(mobile || '').replace(/\D/g, '').slice(-10);
@@ -893,6 +1104,47 @@ const addressTileLayerRef = useRef(null);
     } catch (err) {
       console.error('Wallet DB credit failed:', err);
     }
+  };
+
+  const handleSaveProfileDetails = async (e) => {
+    e?.preventDefault?.();
+    const cleanName = String(editableAddress?.name || '').trim();
+    const cleanMob = String(editableAddress?.mobile || '').replace(/\D/g, '').slice(-10);
+
+    if (!cleanName) {
+      toast.error('Please enter your name');
+      return;
+    }
+    if (!/^\d{10}$/.test(cleanMob)) {
+      toast.error('Enter a valid 10-digit mobile number');
+      return;
+    }
+
+    const updated = {
+      ...address,
+      ...editableAddress,
+      name: cleanName,
+      mobile: cleanMob,
+    };
+
+    setAddress(updated);
+    setNewAddressInput(updated);
+    setEditableAddress(updated);
+    setIsEditingAddress(false);
+
+    try {
+      localStorage.setItem('foodiee_web_active_address', JSON.stringify(updated));
+    } catch {}
+
+    try {
+      await fetch(`${API_BASE_URL}/api/customer/profile`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobile: cleanMob, name: cleanName }),
+      });
+    } catch {}
+
+    toast.success('Profile updated!');
   };
 
   useEffect(() => {
@@ -920,7 +1172,7 @@ const addressTileLayerRef = useRef(null);
     };
 
     fetchCatalogAndOrders();
-    const interval = setInterval(fetchCatalogAndOrders, 8000);
+    const interval = setInterval(fetchCatalogAndOrders, 25000);
     return () => clearInterval(interval);
   }, [address.mobile]);
 
@@ -1546,8 +1798,14 @@ const addressTileLayerRef = useRef(null);
     if (target.includes('MEDICINE') || target.includes('PHARMACY')) {
       return rawCat.includes('MEDICINE') || rawCat.includes('PHARMACY') || rawCat.includes('MEDICAL');
     }
-    if (target.includes('DAIRY')) {
-      return rawCat.includes('DAIRY') || rawCat.includes('MILK');
+    if (target.includes('SWEET') || target.includes('BAKERY')) {
+      return (
+        rawCat.includes('SWEET') ||
+        rawCat.includes('BAKERY') ||
+        rawCat.includes('CAKE') ||
+        rawCat.includes('SNACK') ||
+        rawCat.includes('DAIRY_BREAD')
+      );
     }
     if (target.includes('FRUIT')) {
       return rawCat.includes('FRUIT');
@@ -1570,9 +1828,85 @@ const addressTileLayerRef = useRef(null);
   const myReferralCode = `FOOD${String(address.mobile || '9123456789').replace(/\D/g, '').slice(-5).padStart(5, '0')}`;
 
   return (
-    <div className={`min-h-screen w-full overflow-x-hidden flex flex-col font-sans ${darkMode ? 'bg-slate-950 text-white' : 'bg-gray-50 text-gray-900'}`}>
-      <Toaster />
+        <div
+      className={`min-h-screen w-full overflow-x-hidden flex flex-col font-sans ${
+        darkMode
+          ? 'bg-[#120b06] bg-[radial-gradient(ellipse_at_top,_rgba(252,128,25,0.22)_0%,_rgba(124,45,18,0.16)_42%,_rgba(2,6,23,0.98)_100%)] text-white'
+          : 'bg-gradient-to-b from-orange-50/60 via-amber-100/50 to-orange-200/70 text-gray-900'
+      }`}
+    >
 
+            <Toaster />
+
+      {showAuthModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCustomerAuthSubmit}
+            className="bg-slate-900 border border-slate-700 w-full max-w-sm rounded-3xl p-5 space-y-3 text-xs"
+          >
+            <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+              <span className="font-black text-sm text-[#fc8019]">
+                {authMode === 'login' ? 'Customer Sign In' : 'Customer Sign Up'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAuthModal(false);
+                  setPendingCheckoutAfterAuth(false);
+                }}
+                className="text-slate-400 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {authMode === 'register' && (
+              <input
+                type="text"
+                value={authName}
+                onChange={(e) => setAuthName(e.target.value)}
+                placeholder="Full Name"
+                className="w-full bg-slate-800 border border-slate-700 px-3 py-2.5 rounded-xl outline-none"
+                required
+              />
+            )}
+
+            <input
+              type="tel"
+              maxLength={10}
+              value={authMobile}
+              onChange={(e) => setAuthMobile(e.target.value.replace(/\D/g, '').slice(-10))}
+              placeholder="10-digit Mobile Number"
+              className="w-full bg-slate-800 border border-slate-700 px-3 py-2.5 rounded-xl outline-none font-mono"
+              required
+            />
+
+            <input
+              type="password"
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              placeholder="Password"
+              className="w-full bg-slate-800 border border-slate-700 px-3 py-2.5 rounded-xl outline-none"
+            />
+
+            <button
+              type="submit"
+              disabled={isAuthSubmitting}
+              className="w-full bg-[#fc8019] hover:bg-amber-400 text-slate-950 py-2.5 rounded-xl font-black cursor-pointer"
+            >
+              {isAuthSubmitting ? 'Saving to DB...' : authMode === 'login' ? 'Sign In' : 'Sign Up'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
+              className="w-full text-center text-slate-400 hover:text-white underline cursor-pointer"
+            >
+              {authMode === 'login' ? 'New user? Sign Up' : 'Already registered? Sign In'}
+            </button>
+          </form>
+        </div>
+      )}
       {/* Header */}
       <header className={`sticky top-0 z-30 w-full border-b px-3 sm:px-6 py-2.5 sm:py-3 ${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white/95 border-gray-200'} backdrop-blur-md`}>
         <div className="w-full max-w-6xl mx-auto flex flex-col gap-2">
@@ -1601,42 +1935,37 @@ const addressTileLayerRef = useRef(null);
               </div>
             </button>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowNotificationModal(true)}
-                className="relative p-2 rounded-xl bg-slate-800 text-amber-400 cursor-pointer"
-                title="Offers & Alerts"
-              >
-                <Bell size={15} />
-                {notifications.some((n) => n.unread) && (
-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setDarkMode(!darkMode)}
-                className="px-2 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold bg-slate-800 text-amber-400 flex items-center gap-1 cursor-pointer"
-              >
-                {darkMode ? <Sun size={13} /> : <Moon size={13} />}
-                <span className="hidden sm:inline">{darkMode ? 'Day' : 'Night'}</span>
-              </button>
-
+                                   <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveTab('wallet')}
-                className="px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black bg-[#fc8019]/15 text-[#fc8019] border border-[#fc8019]/40 flex items-center gap-1 cursor-pointer"
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black bg-[#fc8019]/15 text-[#fc8019] border border-[#fc8019]/40 flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <Wallet size={13} /> ₹{walletBalance.toFixed(0)}
               </button>
 
               <button
                 type="button"
-                onClick={() => setIsDrawerOpen(true)}
-                className="p-2 rounded-xl bg-slate-800 text-slate-200 cursor-pointer"
+                onClick={() => {
+                  if (isCustomerLoggedIn) {
+                    handleCustomerSignOut();
+                  } else {
+                    setAuthMode('login');
+                    setAuthMobile(
+                      String(address?.mobile || '') === '9123456789'
+                        ? ''
+                        : String(address?.mobile || '').replace(/\D/g, '').slice(-10)
+                    );
+                    setShowAuthModal(true);
+                  }
+                }}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black border cursor-pointer shrink-0 whitespace-nowrap ${
+                  isCustomerLoggedIn
+                    ? 'bg-rose-500/15 text-rose-400 border-rose-500/40'
+                    : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
+                }`}
               >
-                <Menu size={16} />
+                            {isCustomerLoggedIn ? 'Sign Out' : 'Sign In'}
               </button>
             </div>
           </div>
@@ -1656,6 +1985,7 @@ const addressTileLayerRef = useRef(null);
               </button>
             )}
           </div>
+
         </div>
       </header>
 
@@ -1831,31 +2161,23 @@ const addressTileLayerRef = useRef(null);
                 </span>
               </div>
 
-              <div className="w-full h-64 sm:h-80 rounded-2xl overflow-hidden border border-slate-700">
-                   <SafeProfileMap
-        centerLat={Number(newAddressInput.latitude) || 19.105061}
-        centerLng={Number(newAddressInput.longitude) || 84.6902551}
-        satelliteView={mapSatelliteView}
-        pinIcon={getCleanPinIcon()}
-        onPickLatLng={async (lat, lng) => {
-          const fixedLat = Number(lat.toFixed(6));
-          const fixedLng = Number(lng.toFixed(7));
-
-          setNewAddressInput((prev) => ({
-            ...prev,
-            latitude: fixedLat,
-            longitude: fixedLng,
-          }));
-
-          const addrStr = await safeReverseGeocode(fixedLat, fixedLng);
-          setNewAddressInput((prev) => ({
-            ...prev,
-            latitude: fixedLat,
-            longitude: fixedLng,
-            ...(addrStr ? { street: addrStr } : {}),
-          }));
-        }}
-      />
+                           <div className="w-full h-64 sm:h-80 rounded-2xl overflow-hidden border border-slate-700">
+                <LeafletMapBox
+                  lat={Number(
+                    activeTrackingOrder.customerLat ||
+                      activeTrackingOrder.shopLat ||
+                      address.latitude ||
+                      19.105061
+                  )}
+                  lng={Number(
+                    activeTrackingOrder.customerLng ||
+                      activeTrackingOrder.shopLng ||
+                      address.longitude ||
+                      84.6902551
+                  )}
+                  satellite={mapSatelliteView}
+                  onPick={null}
+                />
               </div>
             </div>
           </div>
@@ -1982,36 +2304,60 @@ const addressTileLayerRef = useRef(null);
       setMapSearchResults([]);
       return;
     }
-    window.__foodieeMapSearchTimer = setTimeout(async () => {
-      setIsMapSearching(true);
-      try {
-        const query = `${val.trim()}, Ichapuram, Andhra Pradesh, India`;
-        const res = await fetch(
-          `https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&q=${encodeURIComponent(
-            query
-          )}&limit=5`
-        );
-        const data = await res.ok ? await res.json() : [];
-        const list = (Array.isArray(data) ? data : []).map((item, idx) => {
-          const parts = String(item.display_name || '').split(',').map((s) => s.trim());
-          const title = parts[0] || val.trim();
-          const sub = parts.slice(1, 4).join(', ');
+   
+     window.__foodieeMapSearchTimer = setTimeout(async () => {
+  setIsMapSearching(true);
+  try {
+    const photonRes = await fetch(
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(val.trim())}&lat=19.1135&lon=84.6856&limit=6`
+    );
+    if (photonRes.ok) {
+      const pData = await photonRes.json();
+      const list = (pData.features || [])
+        .map((f, idx) => {
+          const p = f.properties || {};
+          const [lng, lat] = f.geometry?.coordinates || [0, 0];
+          const title = p.name || p.street || p.locality || val.trim();
+          const sub = [p.district, p.city, p.state, p.country].filter(Boolean).join(', ');
           return {
-            id: `${idx}_${item.lat}_${item.lon}`,
+            id: `${idx}_${lat}_${lng}`,
             title,
             sub,
-            full: item.display_name || title,
-            lat: Number(parseFloat(item.lat).toFixed(6)),
-            lng: Number(parseFloat(item.lon).toFixed(7)),
+            full: sub ? `${title}, ${sub}` : title,
+            lat: Number(Number(lat).toFixed(6)),
+            lng: Number(Number(lng).toFixed(7)),
           };
-        });
+        })
+        .filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng) && x.lat !== 0);
+      if (list.length > 0) {
         setMapSearchResults(list);
-      } catch {
-        setMapSearchResults([]);
-      } finally {
-        setIsMapSearching(false);
+        return;
       }
-    }, 300);
+    }
+
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&q=${encodeURIComponent(val.trim())}&limit=5`
+    );
+    const data = res.ok ? await res.json() : [];
+    const list = (Array.isArray(data) ? data : []).map((item, idx) => {
+      const parts = String(item.display_name || '').split(',').map((s) => s.trim());
+      return {
+        id: `${idx}_${item.lat}_${item.lon}`,
+        title: parts[0] || val.trim(),
+        sub: parts.slice(1, 4).join(', '),
+        full: item.display_name || val.trim(),
+        lat: Number(parseFloat(item.lat).toFixed(6)),
+        lng: Number(parseFloat(item.lon).toFixed(7)),
+      };
+    });
+    setMapSearchResults(list);
+  } catch {
+    setMapSearchResults([]);
+  } finally {
+    setIsMapSearching(false);
+  }
+}, 300);
+
   }}
   placeholder="Search area, road, shop or landmark..."
   className="flex-1 bg-transparent text-slate-900 text-xs font-bold outline-none placeholder:text-slate-400"
@@ -2531,12 +2877,35 @@ const addressTileLayerRef = useRef(null);
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-amber-400 font-black text-xs">Pay at Doorstep</span>
-                  <span className="text-slate-400 text-xs">⌄</span>
+                                <span className="text-slate-400 text-xs">⌄</span>
                 </div>
               </button>
+
+              {!isCustomerLoggedIn && (
+                <div className="bg-slate-900 border-2 border-[#fc8019] rounded-3xl p-4 space-y-3 shadow-2xl">
+                  <div>
+                    <h4 className="text-sm font-black text-white">Almost There</h4>
+                    <p className="text-xs text-slate-300">
+                      Please Login / Sign Up to place order &amp; sync wallet
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingCheckoutAfterAuth(true);
+                      setAuthMode('login');
+                      setShowAuthModal(true);
+                    }}
+                    className="w-full bg-[#fc8019] hover:bg-amber-400 text-slate-950 py-3 rounded-2xl font-black text-xs sm:text-sm cursor-pointer"
+                  >
+                    Proceed with Phone Number
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ) : activeTab === 'home' && !selectedCategory ? (
+
           <div className="space-y-5">
             {/* Top Auto-Scrolling Image Slides */}
             <div className="relative w-full h-48 sm:h-60 rounded-3xl overflow-hidden shadow-xl border border-amber-500/30 bg-slate-900">
@@ -2627,7 +2996,7 @@ const addressTileLayerRef = useRef(null);
     {[
       { label: 'Fresh Vegetables', cat: 'Fresh Vegetables', imgKey: 'item1' },
       { label: 'Fresh Fruits', cat: 'Fruits', imgKey: 'item2' },
-      { label: 'Dairy, Bread and Eggs', cat: 'Dairy Products', imgKey: 'item3' },
+      { label: 'Sweets & Bakery Items', cat: 'Sweets & Bakery', imgKey: 'item9' },
       { label: 'Meat and Seafood', cat: 'Meat & Seafood', imgKey: 'item4' },
       { label: 'Grocery', cat: 'Grocery', imgKey: 'item3' },
       { label: 'Food', cat: 'Food', imgKey: 'item7' },
@@ -2949,19 +3318,54 @@ const addressTileLayerRef = useRef(null);
 
             {isWalletHistoryOpen && (
               <div className="space-y-2">
-                {paymentHistory.map((p) => (
-                  <div key={p.id} className="bg-slate-900 border border-slate-800 p-3 rounded-2xl flex justify-between">
-                    <div>
-                      <p className="font-bold">{p.method}</p>
-                      <p className="text-[10px] text-slate-400">{p.date}</p>
+                                {paymentHistory.map((p, idx) => {
+                  const rawType = String(p?.type ?? p?.transactionType ?? '').toUpperCase();
+                  const isCredit =
+                    rawType.includes('CREDIT') ||
+                    rawType.includes('REFUND') ||
+                    rawType.includes('CASHBACK') ||
+                    rawType.includes('TOPUP');
+
+                  const rawAmt = p?.amount ?? p?.txnAmount ?? p?.value ?? 0;
+                  const numAmt = Number(rawAmt);
+                  const displayAmt = Number.isFinite(numAmt) ? Math.abs(numAmt).toFixed(2) : '0.00';
+
+                  const label =
+                    p?.method ??
+                    p?.reason ??
+                    p?.description ??
+                    p?.remark ??
+                    (isCredit ? 'Wallet Credit' : 'Wallet Debit');
+
+                  const rawDate = p?.date ?? p?.createdAt ?? p?.timestamp ?? '';
+                  const parsedDate = rawDate ? new Date(rawDate) : null;
+                  const displayDate =
+                    parsedDate && !Number.isNaN(parsedDate.getTime())
+                      ? parsedDate.toLocaleString()
+                      : String(rawDate || 'Recent');
+
+                  return (
+                    <div
+                      key={p?.id ?? p?.transactionId ?? `wallet_tx_${idx}`}
+                      className="bg-slate-900 border border-slate-800 p-3 rounded-2xl flex justify-between items-center gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold truncate">{label}</p>
+                        <p className="text-[10px] text-slate-400">{displayDate}</p>
+                      </div>
+                      <span
+                        className={`font-black shrink-0 ${
+                          isCredit ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {isCredit ? `+₹${displayAmt}` : `-₹${displayAmt}`}
+                      </span>
                     </div>
-                    <span className={`font-black ${p.type === 'CREDIT' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {p.type === 'CREDIT' ? `+₹${p.amount}` : `-₹${p.amount}`}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
+
           </div>
                ) : activeTab === 'history' ? (
           <div className="space-y-4 max-w-4xl mx-auto text-xs">
@@ -3060,40 +3464,97 @@ const addressTileLayerRef = useRef(null);
               ))
             )}
           </div>
-        ) : activeTab === 'refer' ? (
-          <div className="bg-slate-900 border border-amber-500/40 p-5 rounded-3xl max-w-md mx-auto text-center space-y-3 text-xs">
-            <Gift size={32} className="mx-auto text-amber-400" />
-            <h3 className="text-base font-black">Refer & Earn ₹20 Each</h3>
-            <p className="text-slate-300">
-              When your friend registers with your code and completes a <b>₹199+</b> order (Delivered), both of you get <b>₹20</b>.
-            </p>
-            <div className="bg-slate-950 border border-dashed border-amber-500/50 p-3 rounded-2xl font-black text-lg text-amber-400 tracking-widest">
-              {myReferralCode}
+       
+                       ) : activeTab === 'refer' ? (
+          <div className="space-y-4 max-w-md mx-auto text-xs">
+            <div className="bg-slate-900 border border-amber-500/40 p-5 rounded-3xl text-center space-y-3">
+              <Gift size={32} className="mx-auto text-amber-400" />
+              <h3 className="text-base font-black">Refer &amp; Earn ₹20 Each</h3>
+              <p className="text-slate-300">
+                When your friend registers with your code and completes a <b>₹199+</b> order (Delivered), both of you get <b>₹20</b>.
+              </p>
+
+              {/* Total Referrals & Total Earned Amount */}
+              <div className="grid grid-cols-2 gap-2.5 pt-1 text-left">
+                <div className="bg-slate-950 border border-slate-800 p-3 rounded-2xl">
+                  <p className="text-[10px] uppercase text-slate-400 font-bold">Total Referrals</p>
+                  <p className="text-xl font-black text-amber-400">{totalReferralsCount}</p>
+                </div>
+                <div className="bg-slate-950 border border-slate-800 p-3 rounded-2xl">
+                  <p className="text-[10px] uppercase text-slate-400 font-bold">Total Earned</p>
+                  <p className="text-xl font-black text-emerald-400">₹{totalReferralAmount.toFixed(0)}</p>
+                </div>
+              </div>
+
+              <div className="bg-slate-950 border border-dashed border-amber-500/50 p-3 rounded-2xl font-black text-lg text-amber-400 tracking-widest">
+                {myReferralCode}
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(myReferralCode);
+                    toast.success(`Copied ${myReferralCode}`);
+                  }}
+                  className="flex-1 bg-slate-800 py-2.5 rounded-2xl font-black cursor-pointer"
+                >
+                  Copy Code
+                </button>
+                <a
+                  href={`https://api.whatsapp.com/send?text=${encodeURIComponent(
+                    `Try Foodiee App: https://github.com/foodieedelivery-a11y/service-/raw/main/foodiee.apk — Use code *${myReferralCode}* on ₹199+ delivered order and both get ₹20!`
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 bg-emerald-600 text-white py-2.5 rounded-2xl font-black cursor-pointer flex items-center justify-center"
+                >
+                  Share WhatsApp
+                </a>
+              </div>
             </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(myReferralCode);
-                  toast.success(`Copied ${myReferralCode}`);
-                }}
-                className="flex-1 bg-slate-800 py-2.5 rounded-2xl font-black cursor-pointer"
-              >
-                Copy Code
-              </button>
-              <a
-                href={`https://api.whatsapp.com/send?text=${encodeURIComponent(
-                  `Try Foodiee App: https://github.com/foodieedelivery-a11y/service-/raw/main/foodiee.apk — Use code *${myReferralCode}* on ₹199+ delivered order and both get ₹20!`
-                )}`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex-1 bg-emerald-600 text-white py-2.5 rounded-2xl font-black cursor-pointer flex items-center justify-center"
-              >
-                Share WhatsApp
-              </a>
+
+            {/* Referral History */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-black uppercase tracking-wider text-slate-400 text-[11px]">
+                  Referral History ({totalReferralsCount})
+                </span>
+                <span className="font-black text-emerald-400 text-xs">
+                  Total: ₹{totalReferralAmount.toFixed(2)}
+                </span>
+              </div>
+
+              {referralHistory.length === 0 ? (
+                <p className="text-slate-400 text-center py-6">
+                  No referrals completed yet. Share your code to earn ₹20 per order.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {referralHistory.map((ref, idx) => (
+                    <div
+                      key={ref.id || idx}
+                      className="bg-slate-950 border border-slate-800 p-3 rounded-2xl flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">
+                          {ref.friendName || ref.friendMobile || `Referral #${idx + 1}`}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          {ref.date || 'Recent'} • {ref.status || 'Credited'}
+                        </p>
+                      </div>
+                      <span className="font-black text-emerald-400 shrink-0">
+                        +₹{Number(ref.amount ?? 20).toFixed(0)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
-               ) : activeTab === 'favorites' ? (
+        ) : activeTab === 'favorites' ? (
+
           <div className="space-y-4 max-w-4xl mx-auto text-xs">
             <div className="flex items-center justify-between gap-2">
               <button
@@ -3181,179 +3642,53 @@ const addressTileLayerRef = useRef(null);
               </div>
             )}
           </div>
-        ) : (
+                ) : (
           <div className="max-w-xl mx-auto space-y-4 text-xs">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setActiveTab('home')}
-                className="bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-amber-400 px-3.5 py-2 rounded-2xl font-black text-xs cursor-pointer"
+                className="bg-slate-900/90 hover:bg-slate-800 border border-[#fc8019]/35 text-amber-400 px-3.5 py-2 rounded-2xl font-black text-xs cursor-pointer transition"
               >
                 ← Back to Dashboard
               </button>
-              <span className="text-[11px] font-bold text-emerald-400">
+              <span className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 px-3 py-1.5 rounded-2xl text-[11px] font-black">
                 Wallet: ₹{walletBalance.toFixed(2)}
               </span>
             </div>
 
-            {/* Profile Card */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3 shadow-lg">
-              <div className="flex items-center gap-4">
-                <div className="w-16 h-16 rounded-2xl bg-amber-500/15 border-2 border-[#fc8019] flex items-center justify-center text-2xl font-black text-[#fc8019] shrink-0">
-                  {String(address.name || 'BOMMALI NAVEEN').charAt(0).toUpperCase()}
-                </div>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <h3 className="text-base font-black text-white truncate">
-                    {address.name || 'BOMMALI NAVEEN'}
-                  </h3>
-                  <p className="text-xs font-mono text-slate-300">
-                    +91 {String(address.mobile || '9123456789').replace(/\D/g, '').slice(-10)}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !isEditingAddress;
-                      setIsEditingAddress(next);
-                      if (next) {
-                        setEditableAddress({
-                          ...address,
-                          name: address.name || 'BOMMALI NAVEEN',
-                          mobile: String(address.mobile || '9123456789').replace(/\D/g, '').slice(-10),
-                        });
-                      }
-                    }}
-                    className="text-xs font-black text-[#fc8019] hover:underline flex items-center gap-1 pt-0.5 cursor-pointer"
-                  >
-                    {isEditingAddress ? 'Close Edit ✕' : 'Edit Profile Details ✏️'}
-                  </button>
-                </div>
-              </div>
-
-              {isEditingAddress && (
-                <form
-                  onSubmit={handleSaveProfileDetails}
-                  className="pt-3 border-t border-slate-800 space-y-2.5 text-xs"
-                >
-                  <div>
-                    <label className="text-[10px] font-black uppercase text-slate-400 block mb-1">
-                      Name
-                    </label>
-                    <input
-                      type="text"
-                      value={editableAddress?.name || ''}
-                      onChange={(e) =>
-                        setEditableAddress((prev) => ({ ...prev, name: e.target.value }))
-                      }
-                      placeholder="Enter Name"
-                      className="w-full bg-slate-800 border border-slate-700 px-3 py-2 rounded-xl text-white font-bold outline-none focus:border-[#fc8019]"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[10px] font-black uppercase text-slate-400 block mb-1">
-                      Mobile Number
-                    </label>
-                    <input
-                      type="tel"
-                      maxLength={10}
-                      value={editableAddress?.mobile || ''}
-                      onChange={(e) =>
-                        setEditableAddress((prev) => ({
-                          ...prev,
-                          mobile: e.target.value.replace(/\D/g, '').slice(-10),
-                        }))
-                      }
-                      placeholder="10-digit Mobile Number"
-                      className="w-full bg-slate-800 border border-slate-700 px-3 py-2 rounded-xl text-white font-mono font-bold outline-none focus:border-[#fc8019]"
-                      required
-                    />
-                  </div>
-
-                  <div className="flex gap-2 pt-1">
-                    <button
-                      type="submit"
-                      className="flex-1 bg-[#fc8019] hover:bg-amber-400 text-slate-950 py-2.5 rounded-xl font-black cursor-pointer"
-                    >
-                      Save Profile
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingAddress(false)}
-                      className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2.5 rounded-xl font-bold cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-
-            {/* Quick Summary Tiles: Orders, Wallet, Favorites */}
-            <div className="grid grid-cols-3 gap-2.5 text-center">
+            <div className="bg-slate-900/95 border border-[#fc8019]/30 rounded-3xl divide-y divide-slate-800/90 overflow-hidden shadow-lg">
               <button
                 type="button"
-                onClick={() => setActiveTab('history')}
-                className="bg-slate-900 hover:bg-slate-800/90 border border-slate-800 p-3.5 rounded-2xl space-y-1 cursor-pointer transition"
-              >
-                <p className="text-lg">📦</p>
-                <p className="font-black text-xs text-white">Orders</p>
-                <p className="text-[10px] text-slate-400 font-bold">
-                  {backendOrders.length > 0 ? `${backendOrders.length} Orders` : 'Past & Live'}
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('wallet')}
-                className="bg-slate-900 hover:bg-slate-800/90 border border-slate-800 p-3.5 rounded-2xl space-y-1 cursor-pointer transition"
-              >
-                <p className="text-lg">💰</p>
-                <p className="font-black text-xs text-white">Wallet</p>
-                <p className="text-xs text-emerald-400 font-black">₹{walletBalance.toFixed(0)}</p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('favorites')}
-                className="bg-slate-900 hover:bg-slate-800/90 border border-slate-800 p-3.5 rounded-2xl space-y-1 cursor-pointer transition"
-              >
-                <p className="text-lg">❤️</p>
-                <p className="font-black text-xs text-white">Favorites</p>
-                <p className="text-[10px] text-slate-400 font-bold">{favorites.length} Saved</p>
-              </button>
-            </div>
-
-            {/* Menu Rows */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl divide-y divide-slate-800 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setActiveTab('wallet')}
-                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 text-left cursor-pointer transition"
+                onClick={() => {
+                  setIsWalletHistoryOpen(true);
+                  setActiveTab('wallet');
+                }}
+                className="w-full p-4 flex items-center justify-between hover:bg-[#fc8019]/10 text-left cursor-pointer transition"
               >
                 <div className="flex items-center gap-3">
-                  <span className="w-9 h-9 rounded-xl bg-teal-500/15 text-teal-400 flex items-center justify-center text-base">
+                  <span className="w-10 h-10 rounded-2xl bg-teal-500/15 border border-teal-400/30 text-teal-300 flex items-center justify-center text-base">
                     💳
                   </span>
                   <div>
                     <p className="font-black text-xs sm:text-sm text-white">
-                      Payment Details & Transactions
+                      Payment Details &amp; Transactions
                     </p>
                     <p className="text-[11px] text-slate-400">
-                      View all wallet history, order payments & IDs
+                      {paymentHistory.length} txns • View wallet history, order payments &amp; IDs
                     </p>
                   </div>
                 </div>
-                <ChevronRight size={16} className="text-slate-400" />
+                <ChevronRight size={16} className="text-[#fc8019]" />
               </button>
 
               <button
                 type="button"
                 onClick={handleLoadPreviousSavedAddress}
-                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 text-left cursor-pointer transition"
+                className="w-full p-4 flex items-center justify-between hover:bg-[#fc8019]/10 text-left cursor-pointer transition"
               >
                 <div className="flex items-center gap-3">
-                  <span className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center text-base">
+                  <span className="w-10 h-10 rounded-2xl bg-rose-500/15 border border-rose-400/30 text-rose-300 flex items-center justify-center text-base">
                     📌
                   </span>
                   <div>
@@ -3367,38 +3702,30 @@ const addressTileLayerRef = useRef(null);
                     </p>
                   </div>
                 </div>
-                <ChevronRight size={16} className="text-slate-400" />
+                <ChevronRight size={16} className="text-[#fc8019]" />
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('offers')}
-                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 text-left cursor-pointer transition"
+                className="w-full p-4 flex items-center justify-between hover:bg-[#fc8019]/10 text-left cursor-pointer transition"
               >
                 <div className="flex items-center gap-3">
-                  <span className="w-9 h-9 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center text-base">
+                  <span className="w-10 h-10 rounded-2xl bg-[#fc8019]/20 border border-[#fc8019]/40 text-amber-300 flex items-center justify-center text-base">
                     🎁
                   </span>
                   <div>
-                    <p className="font-black text-xs sm:text-sm text-white">* Offers & Rewards</p>
-                    <p className="text-[11px] text-slate-400">Scratch cards hub & coupons</p>
+                    <p className="font-black text-xs sm:text-sm text-white">
+                      Scratch Cards &amp; Offers ({scratchCards.filter((c) => !c.isScratched).length} unclaimed)
+                    </p>
+                    <p className="text-[11px] text-slate-400">Scratch cards hub &amp; instant cashback coupons</p>
                   </div>
                 </div>
-                <ChevronRight size={16} className="text-slate-400" />
+                <ChevronRight size={16} className="text-[#fc8019]" />
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('refer')}
-              className="w-full bg-slate-900 hover:bg-slate-800/90 border border-slate-800 px-4 py-3.5 rounded-2xl flex items-center gap-2.5 font-black text-xs text-white cursor-pointer"
-            >
-              <span className="text-purple-400 text-base">🎁</span>
-              <span>Refer & Earn (₹20)</span>
-            </button>
           </div>
         )}
-
             
       </main>
 
@@ -3467,21 +3794,55 @@ const addressTileLayerRef = useRef(null);
       )}
 
       {/* Bottom Navigation */}
-      <nav className={`fixed bottom-0 inset-x-0 h-14 border-t z-40 ${darkMode ? 'bg-slate-900/95 border-slate-800 text-slate-400' : 'bg-white/95 border-gray-200 text-gray-500'}`}>
-        <div className="w-full max-w-6xl mx-auto h-full flex justify-around items-center text-[11px] font-bold">
-          <button type="button" onClick={() => { setActiveTab('home'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'home' ? 'text-[#fc8019]' : ''}`}>
+                  <nav
+        className={`fixed bottom-0 inset-x-0 h-14 border-t z-40 backdrop-blur-md ${
+          darkMode
+            ? 'bg-[#1c1008]/95 border-[#fc8019]/30 text-orange-100/75'
+            : 'bg-orange-50/95 border-orange-300/60 text-orange-950/75'
+        }`}
+      >
+        <div className="w-full max-w-6xl mx-auto h-full flex justify-around items-center text-[10px] sm:text-[11px] font-bold px-1">
+          <button
+            type="button"
+            onClick={() => { setActiveTab('home'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }}
+            className={`flex flex-col items-center gap-0.5 cursor-pointer ${activeTab === 'home' ? 'text-[#fc8019]' : ''}`}
+          >
             <ShoppingBag size={17} />
             <span>Home</span>
           </button>
-          <button type="button" onClick={() => { setActiveTab('history'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'history' ? 'text-[#fc8019]' : ''}`}>
+
+          <button
+            type="button"
+            onClick={() => { setActiveTab('history'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }}
+            className={`flex flex-col items-center gap-0.5 cursor-pointer ${activeTab === 'history' ? 'text-[#fc8019]' : ''}`}
+          >
             <Clock size={17} />
             <span>History</span>
           </button>
-          <button type="button" onClick={() => { setActiveTab('wallet'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'wallet' ? 'text-[#fc8019]' : ''}`}>
+
+          <button
+            type="button"
+            onClick={() => { setActiveTab('wallet'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }}
+            className={`flex flex-col items-center gap-0.5 cursor-pointer ${activeTab === 'wallet' ? 'text-[#fc8019]' : ''}`}
+          >
             <Wallet size={17} />
             <span>Wallet</span>
           </button>
-          <button type="button" onClick={() => { setActiveTab('profile'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'profile' ? 'text-[#fc8019]' : ''}`}>
+
+          <button
+            type="button"
+            onClick={() => { setActiveTab('refer'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }}
+            className={`flex flex-col items-center gap-0.5 cursor-pointer ${activeTab === 'refer' ? 'text-[#fc8019]' : ''}`}
+          >
+            <Gift size={17} />
+            <span>Refer & earn</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setActiveTab('profile'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }}
+            className={`flex flex-col items-center gap-0.5 cursor-pointer ${activeTab === 'profile' ? 'text-[#fc8019]' : ''}`}
+          >
             <User size={17} />
             <span>Profile</span>
           </button>
