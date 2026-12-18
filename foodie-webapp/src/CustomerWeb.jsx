@@ -1,1596 +1,3491 @@
-import React, { useState, useEffect } from 'react';
-import { ShoppingBag, Clock, Tag, User, LogOut, ArrowLeft, MapPin, ChevronRight, Download, Upload, Plus, Minus, CheckCircle2, Search, Menu, Camera, Phone, Lock, ArrowRight, ShieldCheck, Wallet, Heart, Truck, MessageCircle, Moon, Sun, Star, Globe, Gift, Repeat, Calendar, AlertTriangle, Users, Mic, Bell, XCircle, Store, Navigation } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  ShoppingBag,
+  Clock,
+  User,
+  ArrowLeft,
+  MapPin,
+  ChevronRight,
+  Download,
+  Plus,
+  Minus,
+  CheckCircle2,
+  Search,
+  Menu,
+  Wallet,
+  Heart,
+  MessageCircle,
+  Moon,
+  Sun,
+  Gift,
+  Users,
+  Bell,
+  XCircle,
+  Navigation,
+  CreditCard,
+  QrCode,
+  Banknote,
+  LocateFixed,
+  Maximize2,
+  Minimize2,
+  Map as MapIcon,
+} from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
+import L from 'leaflet';
+import { MapContainer, TileLayer, Marker, Polyline, useMap, useMapEvents } from 'react-leaflet';
+import 'leaflet/dist/leaflet.css';
+import { jsPDF } from 'jspdf';
+
+import heroImg from './assets/hero.png';
+import logoImg from './assets/logo.png';
+
+import dish1 from './assets/dish1.jpg';
+import dish2 from './assets/dish2.jpg';
+import dish3 from './assets/dish3.jpg';
+import dish4 from './assets/dish4.jpg';
+import dish5 from './assets/dish5.jpg';
+import dish6 from './assets/dish6.jpg';
+import dish7 from './assets/dish7.jpg';
+import dish8 from './assets/dish8.jpg';
+import dish9 from './assets/dish9.jpg';
+import dish10 from './assets/dish10.jpg';
+import dish11 from './assets/dish11.jpg';
+import dish12 from './assets/dish12.jpg';
+
+import grocery1 from './assets/grocery1.jpg';
+import grocery2 from './assets/grocery2.jpg';
+import grocery3 from './assets/grocery3.jpg';
+import grocery4 from './assets/grocery4.jpg';
+import grocery5 from './assets/grocery5.jpg';
+
+import sweet1 from './assets/sweet1.jpg';
+import sweet2 from './assets/sweet2.jpg';
+import sweet3 from './assets/sweet3.jpg';
+import sweet4 from './assets/sweet4.jpg';
+import sweet5 from './assets/sweet5.jpg';
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://api.foodiee.shop';
+const RAZORPAY_KEY_ID = import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_TTbofIebO8RB99';
+
+const loadRazorpayCheckoutScript = () =>
+  new Promise((resolve, reject) => {
+    if (typeof window !== 'undefined' && window.Razorpay) {
+      resolve(window.Razorpay);
+      return;
+    }
+    const existing = document.querySelector(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.Razorpay));
+      existing.addEventListener('error', () => reject(new Error('Failed to load Razorpay SDK')));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(window.Razorpay);
+    script.onerror = () => reject(new Error('Failed to load Razorpay SDK'));
+    document.body.appendChild(script);
+  });
+
+const verifyRazorpaySignatureOnBackend = async (paymentResponse, extraData = {}) => {
+  const res = await fetch(`${API_BASE_URL}/api/payments/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      razorpay_order_id: paymentResponse.razorpay_order_id,
+      razorpay_payment_id: paymentResponse.razorpay_payment_id,
+      razorpay_signature: paymentResponse.razorpay_signature,
+      ...extraData,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.verified) {
+    throw new Error(data.error || 'Payment verification failed');
+  }
+  return data;
+};
+
+
+const assetModules = import.meta.glob('./assets/*', {
+  eager: true,
+  import: 'default',
+});
+
+const getAssetImg = (baseName) => {
+  const target = String(baseName || '').toLowerCase();
+  const matchedKey = Object.keys(assetModules).find((path) => {
+    const fileOnly = path.split('/').pop() || '';
+    const withoutExt = fileOnly.replace(/\.[^/.]+$/, '').toLowerCase();
+    return withoutExt === target;
+  });
+  return matchedKey ? assetModules[matchedKey] : '';
+};
+
+const FALLBACK_FOOD_IMG =
+  getAssetImg('dish1') ||
+  'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=400&q=70';
+const FALLBACK_SHOP_IMG =
+  getAssetImg('dish3') ||
+  'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=500&q=70';
+
+const resolveMediaUrl = (rawUrl, fallback = FALLBACK_FOOD_IMG) => {
+  const val = String(rawUrl || '').trim();
+  if (!val) return fallback;
+  if (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('data:image')) {
+    return val;
+  }
+  const cleanPath = val.startsWith('/') ? val.slice(1) : val;
+  return `${API_BASE_URL}/${cleanPath}`;
+};
+
+const formatCleanShopAddress = (rawAddr, fallback = 'Ichapuram, Srikakulam, Andhra Pradesh') => {
+  const text = String(rawAddr || '').trim();
+  if (!text) return fallback;
+  const cleaned = text
+    .replace(/gps\s*location\s*\([^)]*\)/gi, '')
+    .replace(/gps\s*location[^,\n]*/gi, '')
+    .replace(/\(?\s*-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+\s*\)?/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s,•-]+|[\s,•-]+$/g, '')
+    .trim();
+  return cleaned || fallback;
+};
+
+const isShopOpenNow = (shop) => {
+  const val = shop?.shopOpen ?? shop?.isOpen ?? shop?.shop_open ?? shop?.open ?? true;
+  if (typeof val === 'boolean') return val;
+  const normalized = String(val).trim().toUpperCase();
+  return !['FALSE', 'CLOSED', 'CLOSE', '0', 'INACTIVE'].includes(normalized);
+};
+
+const isMenuItemOpenNow = (item) => {
+  const val =
+    item?.available ??
+    item?.isAvailable ??
+    item?.itemOpen ??
+    item?.isOpen ??
+    item?.open ??
+    true;
+  if (typeof val === 'boolean') return val;
+  const normalized = String(val).trim().toUpperCase();
+  return !['FALSE', 'CLOSED', 'CLOSE', 'UNAVAILABLE', 'OUT_OF_STOCK', '0'].includes(normalized);
+};
+
+const STORE_SLIDE_SETS = {
+  FOOD: [dish1, dish2, dish3, dish4, dish5, dish6, dish7, dish8, dish9, dish10, dish11, dish12],
+  GROCERY: [grocery1, grocery2, grocery3, grocery4, grocery5],
+  SWEETS: [sweet1, sweet2, sweet3, sweet4, sweet5],
+  MEDICINE: [heroImg, grocery2, grocery5],
+  PUJA: [sweet1, sweet3, sweet5, heroImg],
+};
+
+const getMenuItemVariants = (item, shopCategory = '') => {
+  const basePrice = Number(item?.price || 0);
+  const combined = `${item?.category || ''} ${item?.mealSection || ''} ${item?.itemName || item?.name || ''} ${shopCategory || ''}`.toUpperCase();
+
+  const p500 = Number(item?.price500g ?? item?.price_500g ?? 0);
+  const p250 = Number(item?.price250g ?? item?.price_250g ?? 0);
+  const p100 = Number(item?.price100g ?? item?.price_100g ?? 0);
+  const p1Kg = Number(item?.price1Kg ?? item?.price_1kg ?? 0);
+  const pHalf = Number(item?.halfPlatePrice ?? item?.half_plate_price ?? 0);
+
+  const ownerAddedGrams = p500 > 0 || p250 > 0 || p100 > 0 || p1Kg > 0 || Boolean(item?.hasCustomVariants);
+  const isSweetOrSnack =
+    combined.includes('SWEET') ||
+    combined.includes('SNACK') ||
+    combined.includes('LADDU') ||
+    combined.includes('HALWA');
+
+  if (ownerAddedGrams || isSweetOrSnack) {
+    const ref500 =
+      p500 > 0
+        ? p500
+        : p1Kg > 0
+        ? Math.max(10, Math.round((p1Kg * 0.5) / 5) * 5)
+        : Math.max(10, Math.round((basePrice * 0.5) / 5) * 5);
+    const ref250 = p250 > 0 ? p250 : Math.max(10, Math.round((ref500 * 0.5) / 5) * 5);
+    const ref100 = p100 > 0 ? p100 : Math.max(5, Math.round((ref250 * 0.4) / 5) * 5);
+
+    return [
+      { key: '500G', label: '500 grams', price: ref500 },
+      { key: '250G', label: '250 grams', price: ref250 },
+      { key: '100G', label: '100 grams', price: ref100 },
+    ];
+  }
+
+  if (pHalf > 0) {
+    return [
+      { key: 'FULL', label: 'Full Plate', price: basePrice },
+      { key: 'HALF', label: 'Half Plate', price: pHalf },
+    ];
+  }
+
+  return [];
+};
+
+const calculateDistanceKm = (lat1, lon1, lat2, lon2) => {
+  if (!lat1 || !lon1 || !lat2 || !lon2) return 2.0;
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Number((R * c * 1.25).toFixed(1));
+};
+
+function MapBoundsUpdater({ shopLat, shopLng, customerLat, customerLng }) {
+  const map = useMap();
+  useEffect(() => {
+    if (shopLat && shopLng && customerLat && customerLng) {
+      const bounds = L.latLngBounds([shopLat, shopLng], [customerLat, customerLng]);
+      map.fitBounds(bounds, { padding: [40, 40] });
+    }
+  }, [shopLat, shopLng, customerLat, customerLng, map]);
+  return null;
+}
+
+function AddressPickerMapEvents({ onPickLatLng }) {
+  useMapEvents({
+    click(e) {
+      onPickLatLng(e.latlng.lat, e.latlng.lng);
+    },
+  });
+  return null;
+}
+
+function RecenterMapView({ lat, lng }) {
+  const map = useMap();
+  useEffect(() => {
+    if (lat && lng) {
+      map.setView([Number(lat), Number(lng)], map.getZoom() || 16, { animate: true });
+    }
+  }, [lat, lng, map]);
+  return null;
+}
+const getCleanPinIcon = () =>
+  L.divIcon({
+    className: 'foodiee-pin-marker',
+    html: `
+      <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);">
+        <div style="background:#fc8019;color:#0f172a;width:34px;height:34px;border-radius:9999px;border:3px solid #ffffff;box-shadow:0 6px 16px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:900;">
+          📍
+        </div>
+        <div style="width:8px;height:8px;background:#fc8019;border-radius:9999px;margin-top:2px;border:2px solid #fff;"></div>
+      </div>
+    `,
+    iconSize: [34, 44],
+    iconAnchor: [17, 42],
+  });
+function ShopCardAutoMedia({ shop, fallbackCategory = '' }) {
+  const combined = `${shop?.category || ''} ${shop?.shopCategory || ''} ${fallbackCategory || ''}`.toUpperCase();
+  let extraSlides = STORE_SLIDE_SETS.FOOD;
+
+  if (combined.includes('MEDICINE') || combined.includes('PHARMACY')) {
+    extraSlides = STORE_SLIDE_SETS.MEDICINE;
+  } else if (combined.includes('PUJA') || combined.includes('POOJA')) {
+    extraSlides = STORE_SLIDE_SETS.PUJA;
+  } else if (
+    combined.includes('GROCERY') ||
+    combined.includes('VEG') ||
+    combined.includes('DAIRY') ||
+    combined.includes('FRUIT')
+  ) {
+    extraSlides = STORE_SLIDE_SETS.GROCERY;
+  } else if (combined.includes('SWEET') || combined.includes('SNACK')) {
+    extraSlides = STORE_SLIDE_SETS.SWEETS;
+  }
+
+  const primaryImg = shop?.imageUrl ? resolveMediaUrl(shop.imageUrl, '') : '';
+
+  const slides = React.useMemo(() => {
+    const unique = Array.from(new Set([primaryImg, ...extraSlides].filter(Boolean)));
+    const seedStr = String(shop?.id || shop?.shopName || shop?.name || '');
+    let hash = 0;
+    for (let i = 0; i < seedStr.length; i++) {
+      hash = (hash * 31 + seedStr.charCodeAt(i)) >>> 0;
+    }
+
+    // Rotate starting image uniquely per shop
+    const startOffset = unique.length > 0 ? hash % unique.length : 0;
+    const rotated = [...unique.slice(startOffset), ...unique.slice(0, startOffset)];
+
+    // Keep shop's own uploaded image first if it exists, otherwise fully shuffled
+    return rotated;
+  }, [shop?.id, shop?.shopName, shop?.name, primaryImg, extraSlides]);
+
+  const [slideIdx, setSlideIdx] = useState(0);
+
+  useEffect(() => {
+    if (slides.length <= 1) return;
+    // Slightly stagger interval per card so all cards don't flip at the exact same second
+    const randomDelay = 2000 + Math.floor(Math.random() * 1200);
+    const timer = setInterval(() => {
+      setSlideIdx((prev) => {
+        if (slides.length <= 1) return 0;
+        let next = Math.floor(Math.random() * slides.length);
+        if (next === prev) next = (prev + 1) % slides.length;
+        return next;
+      });
+    }, randomDelay);
+
+    return () => clearInterval(timer);
+  }, [slides.length]);
+
+  const currentSrc = slides[slideIdx] || FALLBACK_SHOP_IMG;
+
+  return (
+    <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden shrink-0 border border-slate-700 bg-slate-800">
+      <img
+        src={currentSrc}
+        alt={shop?.shopName || shop?.name || 'Store'}
+        loading="lazy"
+        onError={(e) => {
+          if (e.currentTarget.src !== FALLBACK_SHOP_IMG) {
+            e.currentTarget.src = FALLBACK_SHOP_IMG;
+          }
+        }}
+        className="w-full h-full object-cover transition-all duration-500"
+      />
+    </div>
+  );
+}
+
+function SafeProfileMap({ centerLat, centerLng, satelliteView, onPickLatLng, pinIcon }) {
+  const [mapReady, setMapReady] = React.useState(false);
+
+  React.useEffect(() => {
+    setMapReady(true);
+  }, []);
+
+  if (!mapReady || typeof window === 'undefined') {
+    return (
+      <div className="w-full h-full flex items-center justify-center bg-slate-900 text-amber-400 text-xs font-bold">
+        Loading Map...
+      </div>
+    );
+  }
+
+  try {
+    return (
+      <MapContainer
+        center={[Number(centerLat) || 19.105061, Number(centerLng) || 84.6902551]}
+        zoom={16}
+        className="w-full h-full z-10"
+      >
+        <TileLayer
+          key={satelliteView ? 'sat' : 'street'}
+          url={
+            satelliteView
+              ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+              : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+          }
+          attribution="&copy; OpenStreetMap contributors &copy; CARTO"
+        />
+        <RecenterMapView
+          lat={Number(centerLat) || 19.105061}
+          lng={Number(centerLng) || 84.6902551}
+        />
+        <AddressPickerMapEvents onPickLatLng={onPickLatLng} />
+        <Marker
+          icon={pinIcon}
+          position={[Number(centerLat) || 19.105061, Number(centerLng) || 84.6902551]}
+        />
+      </MapContainer>
+    );
+  } catch (err) {
+    console.error('Profile map render error:', err);
+    return (
+      <div className="w-full h-full flex items-center justify-center bg-slate-900 text-slate-300 text-xs p-4 text-center">
+        Map unavailable right now. Use GPS or enter Latitude/Longitude below.
+      </div>
+    );
+  }
+}
+
+function LeafletMapBox({ lat, lng, satellite, onPick }) {
+  const containerRef = React.useRef(null);
+  const mapInstanceRef = React.useRef(null);
+  const markerInstanceRef = React.useRef(null);
+  const layerInstanceRef = React.useRef(null);
+
+  const safeLat = Number(lat) || 19.105061;
+  const safeLng = Number(lng) || 84.6902551;
+
+  React.useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof window === 'undefined') return;
+
+    if (!mapInstanceRef.current) {
+      const map = L.map(el, { center: [safeLat, safeLng], zoom: 16 });
+      const marker = L.marker([safeLat, safeLng], { icon: getCleanPinIcon() }).addTo(map);
+      map.on('click', (e) => {
+        if (typeof onPick === 'function') {
+          onPick(e.latlng.lat, e.latlng.lng);
+        }
+      });
+      mapInstanceRef.current = map;
+      markerInstanceRef.current = marker;
+    }
+
+    const map = mapInstanceRef.current;
+    if (layerInstanceRef.current) {
+      map.removeLayer(layerInstanceRef.current);
+    }
+    const tileUrl = satellite
+      ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+      : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+    layerInstanceRef.current = L.tileLayer(tileUrl, {
+      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    }).addTo(map);
+
+    map.setView([safeLat, safeLng], map.getZoom() || 16, { animate: true });
+    markerInstanceRef.current?.setLatLng([safeLat, safeLng]);
+    setTimeout(() => map.invalidateSize(), 120);
+  }, [safeLat, safeLng, satellite, onPick]);
+
+  React.useEffect(() => {
+    return () => {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
+    };
+  }, []);
+
+  return <div ref={containerRef} className="w-full h-full z-10" />;
+}
+
 
 export default function CustomerWeb() {
-  const [isLoggedIn, setIsLoggedIn] = useState(true);
-  const [phone, setPhone] = useState('9123456789');
+  const TOP_HERO_SLIDES = [
+    {
+      id: 'free-delivery',
+      badge: '1ST ORDER OFFER • ICHAPURAM',
+      title: 'First Order Free Delivery',
+      subtitle: 'Order hot food, groceries & daily essentials with ₹0 delivery fee',
+      cta: 'Order Now',
+      action: () => setSelectedCategory('Food'),
+      img: dish1,
+    },
+    {
+      id: 'refer-earn',
+      badge: 'REFER & EARN • ₹199+ ORDER',
+      title: 'Refer & Earn ₹20 Each',
+      subtitle: 'Invite friends & get ₹20 in both wallets on ₹199+ delivered orders',
+      cta: 'Refer Now',
+      action: () => setActiveTab('refer'),
+      img: dish7,
+    },
+    {
+      id: 'scratch-card',
+      badge: 'REWARD ON EVERY ORDER',
+      title: 'Every Order You Will Get Scratch Card',
+      subtitle: 'Scratch & unlock instant wallet cashback rewards after checkout',
+      cta: 'View Cards',
+      action: () => setActiveTab('offers'),
+      img: sweet2,
+    },
+    {
+      id: 'biryani-tiffins',
+      badge: 'FRESH & HOT • ICHAPURAM',
+      title: 'Dum Biryani, Idly, Dosa & Meals',
+      subtitle: 'Delicious local hotel dishes delivered hot to your doorstep',
+      cta: 'Explore Food',
+      action: () => setSelectedCategory('Food'),
+      img: dish6,
+    },
+    {
+      id: 'snacks-sweets',
+      badge: 'DAILY ESSENTIALS & SWEETS',
+      title: 'Fresh Groceries, Sweets & Daily Needs',
+      subtitle: 'Fast doorstep delivery for groceries, dairy, fruits & puja samagri',
+      cta: 'Shop Now',
+      action: () => setSelectedCategory('Grocery'),
+      img: grocery1,
+    },
+  ];
 
+  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setActiveSlideIdx((prev) => (prev + 1) % TOP_HERO_SLIDES.length);
+    }, 3200);
+    return () => clearInterval(timer);
+  }, [TOP_HERO_SLIDES.length]);
+
+  const [darkMode, setDarkMode] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [selectedShop, setSelectedShop] = useState(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
   const [cart, setCart] = useState([]);
+  const [selectedItemVariants, setSelectedItemVariants] = useState({});
+  const [expandedWeightItemId, setExpandedWeightItemId] = useState(null);
 
-  // --- EDIT PROFILE MODAL STATES ---
-  const [isEditProfileModalOpen, setIsEditProfileModalOpen] = useState(false);
-  const [editProfileName, setEditProfileName] = useState('');
-
-  // --- WALLET HISTORY & SCRATCH CARD MODAL STATES ---
-  const [isWalletHistoryOpen, setIsWalletHistoryOpen] = useState(false);
-  const [scratchCardModal, setScratchCardModal] = useState(null);
-  const [isScratched, setIsScratched] = useState(false);
-
-  // --- BACKEND DYNAMIC FOOD, SHOPS & ORDERS STATE WITH AUTO POLLING ---
   const [backendFoodItems, setBackendFoodItems] = useState([]);
   const [allShops, setAllShops] = useState([]);
   const [backendOrders, setBackendOrders] = useState([]);
-  const [userPhoto, setUserPhoto] = useState('https://api.dicebear.com/7.x/avataaars/svg?seed=Naveen');
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const foodRes = await fetch("axios.get(`${API_BASE_URL}/api/food/all`);");
-        if (foodRes.ok) {
-          const foodData = await foodRes.json();
-          setBackendFoodItems(foodData);
-        }
-
-        const shopRes = await fetch("axios.get(`${API_BASE_URL}/api/shop/all");
-        if (shopRes.ok) {
-          const shopData = await shopRes.json();
-          setAllShops(shopData);
-        }
-
-        if (phone) {
-          const orderRes = await fetch(`${API_BASE_URL}/api/orders/customer/${phone}`);
-          if (orderRes.ok) {
-            const orderData = await orderRes.json();
-            setBackendOrders(orderData);
-          }
-
-          const profileRes = await fetch(`${API_BASE_URL}/api/orders/customer/${phone}`);
-          if (profileRes.ok) {
-            const profileData = await profileRes.json();
-            if (profileData.profilePhoto) {
-              setUserPhoto(profileData.profilePhoto);
-            }
-          }
-        }
-      } catch (error) {
-        console.error("Error fetching data:", error);
-      }
-    };
-
-    fetchData();
-    const interval = setInterval(fetchData, 4000);
-    return () => clearInterval(interval);
-  }, [phone]); 
-
-  const [darkMode, setDarkMode] = useState(true);
-  const [chatOpen, setChatOpen] = useState(false);
-  const [chatMessages, setChatMessages] = useState([
-    { sender: 'support', text: 'Hello! How can we help you with your order in Ichapuram today?' }
-  ]);
-  const [inputMsg, setInputMsg] = useState('');
-
-  const [ratingModal, setRatingModal] = useState(null);
-  const [stars, setStars] = useState(5);
-  const [reviewText, setReviewText] = useState('');
-
-  const [riderTip, setRiderTip] = useState(0);
-  const [splitPeople, setSplitPeople] = useState(1);
-
-  // --- SWIGGY STYLE LIVE TRACKING STATE FOR BIKE RIDER ---
-  const [activeTrackingOrder, setActiveTrackingOrder] = useState(null);
-  const [riderLocation, setRiderLocation] = useState({ lat: 18.5793, lng: 84.4452 });
-
-  useEffect(() => {
-    if (activeTrackingOrder) {
-      const trackingInterval = setInterval(() => {
-        setRiderLocation(prev => ({
-          lat: prev.lat + (Math.random() - 0.5) * 0.001,
-          lng: prev.lng + (Math.random() - 0.5) * 0.001
-        }));
-      }, 3000);
-      return () => clearInterval(trackingInterval);
-    }
-  }, [activeTrackingOrder]);
-
-  // --- WALLET & PAYMENT PERSISTENCE ---
-  const [walletBalance, setWalletBalance] = useState(() => {
-    const saved = localStorage.getItem('foodiee_wallet_balance');
-    return saved !== null ? parseFloat(saved) : 0.00;
-  });
-
-  const [paymentHistory, setPaymentHistory] = useState(() => {
-    const saved = localStorage.getItem('foodiee_payment_history');
-    return saved !== null ? JSON.parse(saved) : [
-      { id: '#PAY-901', type: 'CREDIT', method: 'Wallet Top-up (Razorpay)', amount: 140, date: '18 Aug 2026', status: 'Success' }
-    ];
-  });
-
-  // --- REAL-TIME PHOTO UPLOAD TO DATABASE & SERVER ---
-  const handlePhotoUpload = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('mobile', phone);
-
-    try {
-      toast.loading('Uploading profile photo...');
-      const response = await fetch("`${API_BASE_URL}/api/users/upload-photo`", {
-        method: "POST",
-        body: formData,
-      });
-
-      toast.dismiss();
-
-      if (response.ok) {
-        const updatedUser = await response.json();
-        setUserPhoto(updatedUser.profilePhoto);
-        toast.success('✓ Profile photo saved to database successfully!');
-      } else {
-        toast.error('❌ Failed to upload photo to server.');
-      }
-    } catch (error) {
-      toast.dismiss();
-      toast.error('❌ Server connection error during photo upload.');
-    }
-  };
-
-  // --- INTERACTIVE SCRATCH CARD REWARD LOGIC ---
-  const triggerScratchCard = (orderAmount) => {
-    const randomChance = Math.random();
-    let rewardAmount = 0;
-
-    if (randomChance < 0.10) {
-      rewardAmount = Math.floor(20 + Math.random() * 31); 
-    } else {
-      const baseReward = Math.floor(2 + Math.random() * 13);
-      const scaleBonus = Math.floor(orderAmount / 300);
-      rewardAmount = Math.min(15, baseReward + scaleBonus);
-    }
-
-    setScratchCardModal({ amount: rewardAmount });
-    setIsScratched(false);
-  };
-
-  const handleScratchAction = () => {
-    if (isScratched || !scratchCardModal) return;
-
-    setIsScratched(true);
-    const amt = scratchCardModal.amount;
-
-    setWalletBalance(prev => prev + amt);
-    setPaymentHistory(prev => [{
-      id: "SCRATCH_" + Math.floor(100000 + Math.random() * 900000),
-      type: 'CREDIT',
-      method: `🎁 Scratch Card Win (₹${amt} Added)`,
-      amount: amt,
-      date: 'Just now',
-      status: 'Success'
-    }, ...prev]);
-
-    toast.success(`🎉 Hurrah! ₹${amt} successfully added to your wallet!`);
-  };
-
-  // --- SAVED ADDRESSES & COMPLETE ADDRESS MANAGEMENT ---
   const [savedAddresses, setSavedAddresses] = useState(() => {
-    const saved = localStorage.getItem('foodiee_multiple_addresses');
-    return saved !== null ? JSON.parse(saved) : [
-      { id: 1, type: 'Home', name: 'Bommali Naveen', mobile: '9123456789', houseNo: 'Door 2-45', street: 'Main Road', landmark: 'Near Temple', district: 'Ichapuram', state: 'Andhra Pradesh', latitude: 18.5793, longitude: 84.4452 }
-    ];
+    try {
+      const saved = localStorage.getItem('foodiee_web_addresses');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
 
   const [address, setAddress] = useState(() => {
-    const savedActive = localStorage.getItem('foodiee_active_address');
-    if (savedActive !== null) return JSON.parse(savedActive);
-    return savedAddresses[0] || {
-      name: 'Bommali Naveen',
+    try {
+      const saved = localStorage.getItem('foodiee_web_active_address');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return {
+      type: 'Home',
+      name: 'Guest Customer',
       mobile: '9123456789',
-      houseNo: 'Door 2-45',
-      street: 'Main Road',
-      landmark: 'Near Temple',
+      houseNo: '',
+      street: '',
+      landmark: '',
       district: 'Ichapuram',
       state: 'Andhra Pradesh',
       pincode: '532484',
-      latitude: 18.5793,
-      longitude: 84.4452
+      latitude: 19.105061,
+      longitude: 84.6902551,
     };
   });
 
-  const [newAddressInput, setNewAddressInput] = useState({
-    type: 'Home',
-    name: 'Bommali Naveen',
-    mobile: '9123456789',
-    houseNo: '',
-    street: '',
-    landmark: '',
-    district: 'Ichapuram',
-    state: 'Andhra Pradesh',
-    pincode: '532484',
-    latitude: 18.5793,
-    longitude: 84.4452
-  });
+  const [newAddressInput, setNewAddressInput] = useState(() => ({
+    type: address.type || 'Home',
+    name: address.name || 'Guest Customer',
+    mobile: address.mobile || '9123456789',
+    houseNo: address.houseNo || '',
+    street: address.street || '',
+    landmark: address.landmark || '',
+    district: address.district || 'Ichapuram',
+    state: address.state || 'Andhra Pradesh',
+    pincode: address.pincode || '532484',
+    latitude: address.latitude || 19.105061,
+    longitude: address.longitude || 84.6902551,
+  }));
 
-  // --- DETECT LIVE GPS FOR NEW ADDRESS (DATABASE CONNECTED) ---
-  const detectGpsForNewAddress = () => {
-    if (navigator.geolocation) {
-      toast.loading('📍 Detecting live GPS location...');
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          const lat = position.coords.latitude;
-          const lng = position.coords.longitude;
-          setNewAddressInput(prev => ({
-            ...prev,
-            latitude: lat,
-            longitude: lng,
-            street: prev.street ? prev.street : `GPS Location (${lat.toFixed(4)}, ${lng.toFixed(4)})`
-          }));
-          toast.dismiss();
-          toast.success('📍 GPS coordinates captured successfully!');
-        },
-        (error) => {
-          toast.dismiss();
-          toast.error('❌ GPS unavailable. Please enter complete address manually.');
-        },
-        { enableHighAccuracy: true }
-      );
-    } else {
-      toast.error('❌ Geolocation not supported');
-    }
+  const [mapSatelliteView, setMapSatelliteView] = useState(true);
+const [mapMaximized, setMapMaximized] = useState(false);
+const [mapSearchQuery, setMapSearchQuery] = useState('');
+
+const [isEditingAddress, setIsEditingAddress] = useState(false);
+const [isAddressMapMaximized, setIsAddressMapMaximized] = useState(false);
+const [addressMapStyle, setAddressMapStyle] = useState('street'); // 'street' | 'satellite'
+const [mapSearchText, setMapSearchText] = useState('');
+const [mapSearchResults, setMapSearchResults] = useState([]);
+const [isMapSearching, setIsMapSearching] = useState(false);
+const [editableAddress, setEditableAddress] = useState(address);
+
+const addressMapRef = useRef(null);
+const addressMarkerRef = useRef(null);
+const addressTileLayerRef = useRef(null);
+
+
+  const hasValidCoordinates = (addrObj) => {
+    const lat = Number(addrObj?.latitude);
+    const lng = Number(addrObj?.longitude);
+    return Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0;
   };
 
-  // --- SAVE ADDRESS TO DATABASE BACKEND ---
-  const handleAddNewAddress = async (e) => {
-    e.preventDefault();
-    if (!newAddressInput.street.trim() || !newAddressInput.pincode.trim() || !newAddressInput.district.trim()) {
-      toast.error('❌ Please fill complete address details');
+    const handleSaveEditedAddress = (e) => {
+    e?.preventDefault?.();
+
+    if (!hasValidCoordinates(editableAddress)) {
+      toast.error('❌ ముందుగా "⊕ Current Location" క్లిక్ చేయండి లేదా Search/Map ద్వారా లొకేషన్ ఎంచుకోండి!');
       return;
     }
 
-    const payload = {
-      customerMobile: phone || newAddressInput.mobile,
-      ...newAddressInput
+    const cleanName = String(editableAddress?.name || address?.name || 'Guest Customer').trim() || 'Guest Customer';
+    const cleanMob =
+      String(editableAddress?.mobile || address?.mobile || '9123456789')
+        .replace(/\D/g, '')
+        .slice(-10) || '9123456789';
+    const cleanHouse = String(editableAddress?.houseNo || '').trim();
+    const cleanStreet = String(editableAddress?.street || '').startsWith('Live GPS (')
+      ? ''
+      : String(editableAddress?.street || '').trim();
+    const cleanPin = String(editableAddress?.pincode || address?.pincode || '532484').trim();
+
+    const cleanedAddress = {
+      ...editableAddress,
+      id: editableAddress?.id || Date.now(),
+      name: cleanName,
+      mobile: cleanMob,
+      houseNo: cleanHouse,
+      street: cleanStreet,
+      district: String(editableAddress?.district || 'Ichapuram').trim() || 'Ichapuram',
+      state: String(editableAddress?.state || 'Andhra Pradesh').trim() || 'Andhra Pradesh',
+      pincode: cleanPin,
+      latitude: Number(editableAddress?.latitude) || 19.105061,
+      longitude: Number(editableAddress?.longitude) || 84.6902551,
+      savedAt: new Date().toLocaleString(),
     };
 
-    try {
-      const response = await fetch("${API_BASE_URL}/api/address/save", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+    const dedupedList = [
+      cleanedAddress,
+      ...(Array.isArray(savedAddresses) ? savedAddresses : []).filter(
+        (item) =>
+          !(
+            String(item?.street || '').trim().toLowerCase() === cleanStreet.toLowerCase() &&
+            String(item?.houseNo || '').trim().toLowerCase() === cleanHouse.toLowerCase() &&
+            String(item?.pincode || '').trim() === cleanPin
+          )
+      ),
+    ];
 
-      if (response.ok) {
-        const savedAddr = await response.json();
-        setSavedAddresses(prev => [...prev, savedAddr]);
-        setAddress(savedAddr);
-        toast.success(`📍 ${newAddressInput.type} Complete Address Saved to Database with GPS!`);
-        
-        setNewAddressInput({ 
-          type: 'Home', 
-          name: address.name, 
-          mobile: address.mobile, 
-          houseNo: '',
-          street: '', 
-          landmark: '',
-          district: 'Ichapuram', 
-          state: 'Andhra Pradesh', 
-          pincode: '532484', 
-          latitude: 18.5793, 
-          longitude: 84.4452 
-        });
-      } else {
-        toast.error('❌ Failed to save address in database');
-      }
-    } catch (error) {
-      console.error("Address save error:", error);
-      toast.error('❌ Network error while saving address');
-    }
-  };
-
-  const [isEditingAddress, setIsEditingAddress] = useState(false);
-  const [editableAddress, setEditableAddress] = useState(address);
-
-  const detectLiveGpsLocation = () => {
-    if (navigator.geolocation) {
-      toast.loading('📍 Detecting live GPS location...');
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          const lat = position.coords.latitude;
-          const lng = position.coords.longitude;
-          setEditableAddress(prev => ({
-            ...prev,
-            latitude: lat,
-            longitude: lng,
-            street: `GPS Active (${lat.toFixed(4)}, ${lng.toFixed(4)})`
-          }));
-          toast.dismiss();
-          toast.success('📍 Live GPS coordinates detected successfully!');
-        },
-        (error) => {
-          toast.dismiss();
-          toast.error('❌ GPS permission denied or unavailable.');
-        },
-        { enableHighAccuracy: true }
-      );
-    }
-  };
-
-  const handleSaveEditedAddress = (e) => {
-    e.preventDefault();
-    setAddress(editableAddress);
+    setSavedAddresses(dedupedList);
+    setAddress(cleanedAddress);
+    setNewAddressInput(cleanedAddress);
+    setEditableAddress(cleanedAddress);
     setIsEditingAddress(false);
-    toast.success('✓ Delivery address updated successfully!');
+
+    try {
+      localStorage.setItem('foodiee_web_addresses', JSON.stringify(dedupedList));
+      localStorage.setItem('foodiee_web_active_address', JSON.stringify(cleanedAddress));
+    } catch {}
+
+    toast.success('✓ Delivery address & GPS updated!');
+  };
+  const runMapPlaceSearch = async (rawText) => {
+    const q = String(rawText || '').trim();
+    if (q.length < 3) {
+      setMapSearchResults([]);
+      return;
+    }
+    setIsMapSearching(true);
+    try {
+      const res = await fetch(
+        `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=19.1135&lon=84.6856&limit=5`,
+        { signal: AbortSignal.timeout(4500) }
+      );
+      if (!res.ok) {
+        setMapSearchResults([]);
+        return;
+      }
+      const data = await res.json();
+      const list = (data.features || [])
+        .map((f, idx) => {
+          const p = f.properties || {};
+          const [lng, lat] = f.geometry?.coordinates || [0, 0];
+          const title = p.name || p.street || p.locality || q;
+          const sub = [p.street, p.locality || p.district, p.city, p.state].filter(Boolean).join(', ');
+          return {
+            id: `${idx}_${lat}_${lng}`,
+            title,
+            sub,
+            full: sub ? `${title}, ${sub}` : title,
+            lat: Number(Number(lat).toFixed(6)),
+            lng: Number(Number(lng).toFixed(7)),
+          };
+        })
+        .filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng) && x.lat !== 0 && x.lng !== 0);
+
+      setMapSearchResults(list);
+    } catch {
+      setMapSearchResults([]);
+    } finally {
+      setIsMapSearching(false);
+    }
+  };
+
+  const safeReverseGeocode = async (lat, lng) => {
+    try {
+      const r = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`,
+        { signal: AbortSignal.timeout(3000) }
+      );
+      if (!r.ok) return '';
+      const d = await r.json();
+      return d?.display_name || '';
+    } catch {
+      return '';
+    }
   };
 
   useEffect(() => {
-    localStorage.setItem('foodiee_wallet_balance', walletBalance);
-  }, [walletBalance]);
-
-  useEffect(() => {
-    localStorage.setItem('foodiee_payment_history', JSON.stringify(paymentHistory));
-  }, [paymentHistory]);
-
-  useEffect(() => {
-    localStorage.setItem('foodiee_multiple_addresses', JSON.stringify(savedAddresses));
+    localStorage.setItem('foodiee_web_addresses', JSON.stringify(savedAddresses));
   }, [savedAddresses]);
 
   useEffect(() => {
-    localStorage.setItem('foodiee_active_address', JSON.stringify(address));
+    localStorage.setItem('foodiee_web_active_address', JSON.stringify(address));
   }, [address]);
 
+    const [walletBalance, setWalletBalance] = useState(() => {
+    const saved =
+      localStorage.getItem('foodiee_web_wallet') ??
+      localStorage.getItem('foodieewallet');
+    return saved !== null ? parseFloat(saved) || 0 : 0;
+  });
+
+
+  const [paymentHistory, setPaymentHistory] = useState(() => {
+    try {
+      const saved = localStorage.getItem('foodiee_web_wallet_history');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [useWalletBalance, setUseWalletBalance] = useState(false);
+  const [upiIdInput, setUpiIdInput] = useState('');
   const [isAddMoneyModalOpen, setIsAddMoneyModalOpen] = useState(false);
   const [addAmountInput, setAddAmountInput] = useState('');
+  const [isWalletHistoryOpen, setIsWalletHistoryOpen] = useState(false);
 
-  const handleRazorpayPayment = () => {
-    const amount = parseFloat(addAmountInput);
-    if (!amount || amount <= 0) {
-      toast.error('❌ Please enter a valid amount');
-      return;
-    }
-
-    const options = {
-      key: "rzp_test_TTbofIebO8RB99",
-      amount: amount * 100,
-      currency: "INR",
-      name: "Foodiee Delivery App",
-      description: "Wallet Top-up for Ichapuram",
-      image: "https://api.dicebear.com/7.x/avataaars/svg?seed=Foodiee",
-      handler: async function (response) {
-        const paymentId = response.razorpay_payment_id;
-        await verifyAndSavePayment(paymentId, amount);
-      },
-      prefill: {
-        name: address.name,
-        email: "user@foodiee.com",
-        contact: address.mobile
-      },
-      theme: {
-        color: "#fc8019"
-      }
-    };
-
-    const rzp = new window.Razorpay(options);
-    rzp.open();
-  };
-
-  const handleUpiPayment = (appName, type) => {
-    const amount = parseFloat(addAmountInput);
-    if (!amount || amount <= 0) {
-      toast.error('❌ Please enter a valid amount');
-      return;
-    }
-    const fakeTxnId = "TXN_" + Math.floor(100000 + Math.random() * 900000);
-    verifyAndSavePayment(fakeTxnId, amount);
-  };
-
-  const verifyAndSavePayment = async (paymentId, amount) => {
-    const paymentPayload = {
-      transactionId: paymentId,
-      customerMobile: address.mobile,
-      totalAmount: amount,
-      paymentMethod: 'Razorpay Online',
-      paymentStatus: 'SUCCESS',
-      shopId: selectedShop ? selectedShop.id : 1
-    };
-
+  const [scratchCards, setScratchCards] = useState(() => {
     try {
-      const res = await fetch("${API_BASE_URL}/api/payments/process", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(paymentPayload),
-      });
-
-      if (res.ok) {
-        const savedTx = await res.json();
-        setWalletBalance(prev => prev + amount);
-        setPaymentHistory(prev => [{
-          id: savedTx.transactionId || paymentId,
-          type: 'CREDIT',
-          method: 'Wallet Top-up (Razorpay)',
-          amount: amount,
-          date: 'Just now',
-          status: 'Success'
-        }, ...prev]);
-
-        toast.success(`🎉 ₹ ${amount} added to wallet successfully!`);
-        setIsAddMoneyModalOpen(false);
-        setAddAmountInput('');
-      } else {
-        toast.error('❌ Failed to save payment in database');
-      }
-    } catch (error) {
-      console.error("Payment error:", error);
-      toast.error('❌ Server connection error');
+      const saved = localStorage.getItem('foodiee_web_scratch_cards');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
     }
-  };
+  });
+  const [activeScratchCard, setActiveScratchCard] = useState(null);
+  const [scratchProgress, setScratchProgress] = useState(0);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    localStorage.setItem('foodiee_web_wallet', String(walletBalance));
+  }, [walletBalance]);
+
+  useEffect(() => {
+    localStorage.setItem('foodiee_web_wallet_history', JSON.stringify(paymentHistory));
+  }, [paymentHistory]);
+
+  useEffect(() => {
+    localStorage.setItem('foodiee_web_scratch_cards', JSON.stringify(scratchCards));
+  }, [scratchCards]);
 
   const [notifications, setNotifications] = useState([
-    { id: 1, title: '⚡ Flash Offer Added!', desc: 'Use code FIRST50 for ₹50 OFF on your first food order.', time: 'Just now', unread: true },
-    { id: 2, title: '🛒 Free Delivery', desc: 'Free delivery on all grocery orders above ₹199 in Ichapuram.', time: '2 hrs ago', unread: true }
+    {
+      id: 1,
+      title: '🎁 Refer & Earn ₹20 Each',
+      desc: 'Friend orders ₹199+ (Delivered) → ₹20 credited to both wallets.',
+      time: 'Today',
+      unread: true,
+    },
+    {
+      id: 2,
+      title: '🛒 Free Delivery on 1st Order',
+      desc: 'Fast delivery in Ichapuram across food, groceries, medicine, dairy, fruits & puja samagri.',
+      time: 'Today',
+      unread: true,
+    },
   ]);
   const [showNotificationModal, setShowNotificationModal] = useState(false);
 
   const [favorites, setFavorites] = useState([]);
   const [promoCode, setPromoCode] = useState('');
   const [discount, setDiscount] = useState(0);
-
+  const [riderTip, setRiderTip] = useState(0);
+  const [splitPeople, setSplitPeople] = useState(1);
   const [isPaymentScreen, setIsPaymentScreen] = useState(false);
-  const [successReceipt, setSuccessReceipt] = useState(null);
+  const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [receiptModalOrder, setReceiptModalOrder] = useState(null);
+  const [activeTrackingOrder, setActiveTrackingOrder] = useState(null);
 
-  // --- PRINT DOCUMENT STATE ---
-  const [printDetails, setPrintDetails] = useState({
-    fileName: '',
-    bwPages: 1,
-    bwCostPerPage: 2,
-    colorPages: 0,
-    colorCostPerPage: 10
-  });
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState([
+    { sender: 'support', text: 'Hello! How can we help you on Foodiee Web today?' },
+  ]);
+    const [inputMsg, setInputMsg] = useState('');
 
-  const [searchQuery, setSearchQuery] = useState('');
+   const syncCustomerOrdersAndWallet = async (targetMobile = address?.mobile) => {
+    const cleanMob = String(targetMobile || '').replace(/\D/g, '').slice(-10);
 
-  const subtotal = cart.reduce((acc, item) => acc + (item.price * item.qty), 0);
-  const deliveryFee = subtotal > 0 ? 20 : 0;
-  const printTotal = (printDetails.bwPages * printDetails.bwCostPerPage) + (printDetails.colorPages * printDetails.colorCostPerPage);
-  
-  const baseTotal = selectedCategory === 'Print' ? printTotal : (subtotal + deliveryFee);
-  const totalAmount = Math.max(0, (baseTotal + riderTip) - discount);
-  const splitAmount = (totalAmount / Math.max(1, splitPeople)).toFixed(2);
+    try {
+      const savedLocalOrders = JSON.parse(localStorage.getItem('foodiee_web_orders') || '[]');
+      if (Array.isArray(savedLocalOrders) && savedLocalOrders.length > 0) {
+        setBackendOrders((prev) => (prev.length > 0 ? prev : savedLocalOrders));
+      }
+    } catch {}
 
-  const applyPromo = () => {
-    if (promoCode.toUpperCase() === 'FIRST50') {
-      setDiscount(50);
-      toast.success('🎁 Promo code applied! ₹50 OFF');
-    } else {
-      toast.error('❌ Invalid Promo Code (Try: FIRST50)');
+    if (!/^\d{10}$/.test(cleanMob)) return;
+
+    try {
+      const orderRes = await fetch(`${API_BASE_URL}/api/orders/customer/${cleanMob}`);
+      if (orderRes.ok) {
+        const raw = await orderRes.json();
+        const list = Array.isArray(raw) ? raw : raw?.orders || raw?.data || [];
+        if (Array.isArray(list)) {
+          setBackendOrders(list);
+          localStorage.setItem('foodiee_web_orders', JSON.stringify(list));
+        }
+      }
+    } catch (err) {
+      console.error('Order history fetch error:', err);
+    }
+
+    try {
+      const walletRes = await fetch(`${API_BASE_URL}/api/wallet/${cleanMob}`, {
+        cache: 'no-store',
+      });
+      if (walletRes.ok) {
+        const wData = await walletRes.json();
+        const rawBal =
+          typeof wData === 'number' || typeof wData === 'string'
+            ? wData
+            : wData?.balance ?? wData?.walletBalance ?? wData?.amount;
+        const dbBal = Number(rawBal);
+
+        if (Number.isFinite(dbBal) && dbBal >= 0) {
+          setWalletBalance(dbBal);
+          try {
+            localStorage.setItem('foodiee_web_wallet', String(dbBal));
+            localStorage.setItem('foodieewallet', String(dbBal));
+          } catch {}
+        }
+
+        const txList = Array.isArray(wData?.transactions)
+          ? wData.transactions
+          : Array.isArray(wData?.history)
+          ? wData.history
+          : null;
+        if (txList) {
+          setPaymentHistory(txList);
+          try {
+            localStorage.setItem('foodiee_web_wallet_history', JSON.stringify(txList));
+          } catch {}
+        }
+      }
+    } catch (err) {
+      console.error('Wallet fetch error:', err);
     }
   };
 
-  // --- ORDER PLACEMENT WITH ADDRESS LAT/LNG & LATEST ORDER ON TOP ---
-  const processOrderCompletion = async (methodName) => {
-    const orderItemsDesc = selectedCategory === 'Print' 
-      ? `Print Doc: ${printDetails.fileName || 'Document'} (B&W: ${printDetails.bwPages}, Color: ${printDetails.colorPages})`
-      : cart.map(i => `${i.qty}x ${i.name}`).join(', ');
+  const creditWalletInDb = async (mobile, amount, reason, refId) => {
+    const cleanMob = String(mobile || '').replace(/\D/g, '').slice(-10);
+    if (!/^\d{10}$/.test(cleanMob) || !Number(amount)) return;
 
-    const newOrderPayload = {
-      customerMobile: address.mobile,
-      shopName: selectedCategory === 'Print' ? 'Ichapuram Print Shop' : (selectedShop ? selectedShop.name : 'Local Store'),
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/wallet/credit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mobile: cleanMob,
+          amount: Number(amount),
+          reason,
+          referenceId: refId,
+        }),
+      });
+      if (res.ok) {
+        await syncCustomerOrdersAndWallet(cleanMob);
+      }
+    } catch (err) {
+      console.error('Wallet DB credit failed:', err);
+    }
+  };
+
+  useEffect(() => {
+    const fetchCatalogAndOrders = async () => {
+      try {
+        const [foodRes, shopRes] = await Promise.all([
+          fetch(`${API_BASE_URL}/api/food/all`),
+          fetch(`${API_BASE_URL}/api/shop/all`),
+        ]);
+
+        if (foodRes.ok) {
+          const foodData = await foodRes.json();
+          setBackendFoodItems(Array.isArray(foodData) ? foodData : foodData.items || []);
+        }
+
+        if (shopRes.ok) {
+          const shopData = await shopRes.json();
+          setAllShops(Array.isArray(shopData) ? shopData : shopData.shops || []);
+        }
+
+        await syncCustomerOrdersAndWallet(address.mobile);
+      } catch (err) {
+        console.error('Error loading Foodiee web data:', err);
+      }
+    };
+
+    fetchCatalogAndOrders();
+    const interval = setInterval(fetchCatalogAndOrders, 8000);
+    return () => clearInterval(interval);
+  }, [address.mobile]);
+
+
+  const subtotal = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
+  const shopLat = Number(selectedShop?.lat || 19.1161);
+  const shopLng = Number(selectedShop?.lng || 84.6856);
+  const custLat = Number(address.latitude || 19.105061);
+  const custLng = Number(address.longitude || 84.6902551);
+  const distanceKm = calculateDistanceKm(shopLat, shopLng, custLat, custLng);
+  const isFirstOrder = !backendOrders || backendOrders.length === 0;
+  const extraKm = Math.max(0, Number(distanceKm || 0) - 2);
+  const extra500mSteps = Math.ceil(extraKm / 0.5);
+  const calculatedFee =
+    Number(distanceKm || 0) <= 2
+      ? 25
+      : Number((25 + extra500mSteps * 3.5).toFixed(2));
+  const deliveryFee = subtotal > 0 ? (isFirstOrder ? 0 : calculatedFee) : 0;
+
+  const rawTotalAmount = Math.max(
+    0,
+    subtotal + deliveryFee + Number(riderTip || 0) - Number(discount || 0)
+  );
+  const walletDeduction = useWalletBalance
+    ? Math.min(Number(walletBalance || 0), rawTotalAmount)
+    : 0;
+  const totalAmount = Math.max(0, rawTotalAmount - walletDeduction);
+  const splitAmount = (totalAmount / Math.max(1, splitPeople)).toFixed(2);
+
+
+  const reverseGeocodeLatLng = async (lat, lng) => {
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(
+          lat
+        )}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      const addr = data?.address || {};
+      const roadOrArea =
+        addr.road || addr.suburb || addr.neighbourhood || addr.village || addr.town || '';
+      const cityOrDist = addr.city || addr.county || addr.state_district || 'Ichapuram';
+      const stateName = addr.state || 'Andhra Pradesh';
+      const pin = addr.postcode || '';
+
+      setNewAddressInput((prev) => ({
+        ...prev,
+        latitude: Number(Number(lat).toFixed(6)),
+        longitude: Number(Number(lng).toFixed(7)),
+        street: roadOrArea || prev.street,
+        district: cityOrDist || prev.district,
+        state: stateName || prev.state,
+        pincode: pin || prev.pincode,
+      }));
+    } catch {}
+  };
+
+  const handleMapSearch = async (e) => {
+    e.preventDefault();
+    const q = mapSearchQuery.trim();
+    if (!q) return;
+    try {
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1`
+      );
+      const list = res.ok ? await res.json() : [];
+      if (!Array.isArray(list) || list.length === 0) {
+        toast.error('Location not found. Try another area or landmark.');
+        return;
+      }
+      const lat = Number(parseFloat(list[0].lat).toFixed(6));
+      const lng = Number(parseFloat(list[0].lon).toFixed(7));
+      setNewAddressInput((prev) => ({
+        ...prev,
+        latitude: lat,
+        longitude: lng,
+        street: prev.street || q,
+      }));
+      reverseGeocodeLatLng(lat, lng);
+      toast.success('Map pin moved to searched location');
+    } catch {
+      toast.error('Unable to search map location right now.');
+    }
+  };
+
+  const detectGpsForAddress = () => {
+    if (!navigator.geolocation) {
+      toast.error('Geolocation is not supported in this browser.');
+      return;
+    }
+    toast.loading('Detecting GPS location...');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        toast.dismiss();
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(7));
+        setAddress((prev) => ({ ...prev, latitude: lat, longitude: lng }));
+        setNewAddressInput((prev) => ({ ...prev, latitude: lat, longitude: lng }));
+        reverseGeocodeLatLng(lat, lng);
+        toast.success(`GPS pinned (${lat}, ${lng})`);
+      },
+      () => {
+        toast.dismiss();
+        toast.error('Please allow location permission or pick on map / enter manually.');
+      },
+      { enableHighAccuracy: true, timeout: 12000 }
+    );
+  };
+
+    const handleSaveAddress = async (e) => {
+    e?.preventDefault?.();
+
+    const streetText = String(newAddressInput.street || '').trim();
+    const houseText = String(newAddressInput.houseNo || '').trim();
+    const pinText = String(newAddressInput.pincode || '').trim();
+
+    if (!streetText && !houseText) {
+      toast.error('Please enter flat/house no or street/area.');
+      return;
+    }
+    if (!pinText) {
+      toast.error('Please enter pincode.');
+      return;
+    }
+
+    const cleanMob =
+      String(newAddressInput.mobile || address?.mobile || '9123456789')
+        .replace(/\D/g, '')
+        .slice(-10) || '9123456789';
+
+    const updatedAddr = {
+      ...newAddressInput,
+      id: Date.now(),
+      type: newAddressInput.type || 'Home',
+      name: String(newAddressInput.name || address?.name || 'Guest Customer').trim() || 'Guest Customer',
+      mobile: cleanMob,
+      houseNo: houseText,
+      street: streetText,
+      landmark: String(newAddressInput.landmark || '').trim(),
+      district: String(newAddressInput.district || 'Ichapuram').trim() || 'Ichapuram',
+      state: String(newAddressInput.state || 'Andhra Pradesh').trim() || 'Andhra Pradesh',
+      pincode: pinText,
+      latitude: Number(newAddressInput.latitude) || 19.105061,
+      longitude: Number(newAddressInput.longitude) || 84.6902551,
+      savedAt: new Date().toLocaleString(),
+    };
+
+    const dedupedList = [
+      updatedAddr,
+      ...(Array.isArray(savedAddresses) ? savedAddresses : []).filter(
+        (item) =>
+          !(
+            String(item?.street || '').trim().toLowerCase() === streetText.toLowerCase() &&
+            String(item?.houseNo || '').trim().toLowerCase() === houseText.toLowerCase() &&
+            String(item?.pincode || '').trim() === pinText
+          )
+      ),
+    ];
+
+    setSavedAddresses(dedupedList);
+    setAddress(updatedAddr);
+    setNewAddressInput(updatedAddr);
+    setEditableAddress(updatedAddr);
+
+    try {
+      localStorage.setItem('foodiee_web_addresses', JSON.stringify(dedupedList));
+      localStorage.setItem('foodiee_web_active_address', JSON.stringify(updatedAddr));
+    } catch {}
+
+    toast.success('Delivery address & map location saved!');
+
+    try {
+      await fetch(`${API_BASE_URL}/api/address/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customerMobile: updatedAddr.mobile, ...updatedAddr }),
+      });
+    } catch {}
+  };
+
+    const [showSavedAddressesModal, setShowSavedAddressesModal] = useState(false);
+
+  const getAllSavedAddressesList = () => {
+    let list = Array.isArray(savedAddresses) ? [...savedAddresses] : [];
+    if (list.length === 0) {
+      try {
+        const raw = localStorage.getItem('foodiee_web_addresses');
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {}
+    }
+
+    if (list.length === 0 && (address?.street || address?.houseNo || address?.pincode)) {
+      list = [address];
+    }
+
+    return list;
+  };
+
+  const handleSelectSavedAddress = (item) => {
+    if (!item) return;
+
+    const restored = {
+      ...item,
+      id: item.id || Date.now(),
+      mobile:
+        String(item.mobile || address?.mobile || '9123456789')
+          .replace(/\D/g, '')
+          .slice(-10) || '9123456789',
+      latitude: Number(item.latitude) || 19.105061,
+      longitude: Number(item.longitude) || 84.6902551,
+    };
+
+    setAddress(restored);
+    setNewAddressInput(restored);
+    setEditableAddress(restored);
+    setShowSavedAddressesModal(false);
+
+    try {
+      localStorage.setItem('foodiee_web_active_address', JSON.stringify(restored));
+    } catch {}
+
+    toast.success(`✓ Selected address: ${restored.street || restored.district}`);
+  };
+
+  const handleLoadPreviousSavedAddress = () => {
+    const list = getAllSavedAddressesList();
+    if (list.length === 0) {
+      toast.error('❌ ముందుగా సేవ్ చేసిన అడ్రస్ ఏదీ లేదు!');
+      return;
+    }
+    setShowSavedAddressesModal(true);
+  };
+
+
+  const applyPromo = async () => {
+    if (!promoCode.trim()) {
+      setDiscount(0);
+      toast.error('Enter a promo code');
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/promos/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: promoCode.trim(), mobile: address.mobile }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const numeric = parseFloat(String(data.discount || '0').replace(/[^0-9.]/g, '')) || 0;
+        setDiscount(numeric);
+        toast.success(data.message || 'Promo applied!');
+      } else {
+        setDiscount(0);
+        toast.error(data.error || 'Invalid promo code');
+      }
+    } catch {
+      toast.error('Unable to verify promo code');
+    }
+  };
+
+  const triggerScratchCard = (orderId) => {
+    const rewardAmount = Math.floor(2 + Math.random() * 8);
+    const newCard = {
+      id: Date.now(),
+      orderId: orderId || Date.now(),
+      amount: rewardAmount,
+      isScratched: false,
+      timestamp: new Date().toLocaleString(),
+    };
+    setScratchCards((prev) => [newCard, ...prev]);
+    toast.success('🎁 Scratch card unlocked! Check Offers.');
+  };
+
+   const claimScratchCard = () => {
+    if (!activeScratchCard || activeScratchCard.isScratched) return;
+    const amt = Number(activeScratchCard.amount || 0);
+    setWalletBalance((prev) => {
+      const nextBal = Number(prev || 0) + amt;
+      try {
+        localStorage.setItem('foodiee_web_wallet', String(nextBal));
+        localStorage.setItem('foodieewallet', String(nextBal));
+      } catch {}
+      return nextBal;
+    });
+    setPaymentHistory((prev) => [
+      {
+        id: `SCRATCH_${Date.now()}`,
+        type: 'CREDIT',
+        method: `🎁 Scratch Card Win (+₹${amt})`,
+        amount: amt,
+        date: new Date().toLocaleString(),
+        status: 'Success',
+      },
+      ...prev,
+    ]);
+    setScratchCards((prev) =>
+      prev.map((c) =>
+        String(c.id) === String(activeScratchCard.id) ? { ...c, isScratched: true } : c
+      )
+    );
+    const refId = `SCRATCH_${activeScratchCard.id || Date.now()}`;
+    setActiveScratchCard(null);
+    setScratchProgress(0);
+    creditWalletInDb(address?.mobile, amt, 'Scratch Card Win', refId);
+    toast.success(`🎉 ₹${amt} added to wallet!`);
+  };
+  useEffect(() => {
+    if (!activeScratchCard || activeScratchCard.isScratched) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#fc8019';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Scratch Here ✨', canvas.width / 2, canvas.height / 2 + 4);
+    setScratchProgress(0);
+  }, [activeScratchCard]);
+
+  const eraseScratch = (e) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const rect = canvas.getBoundingClientRect();
+    const touch = e.touches && e.touches[0] ? e.touches[0] : null;
+    const clientX = touch ? touch.clientX : e.clientX;
+    const clientY = touch ? touch.clientY : e.clientY;
+    const x = ((clientX - rect.left) * canvas.width) / (rect.width || 1);
+    const y = ((clientY - rect.top) * canvas.height) / (rect.height || 1);
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath();
+    ctx.arc(x, y, 18, 0, Math.PI * 2);
+    ctx.fill();
+    setScratchProgress((prev) => Math.min(100, prev + 6));
+  };
+
+  const processOrderCompletion = async (methodName, customTxnId = '') => {
+    if (isPlacingOrder || cart.length === 0) return;
+    setIsPlacingOrder(true);
+
+    const cleanMob = String(address.mobile || '9123456789').replace(/\D/g, '').slice(-10);
+    const txnId =
+      customTxnId ||
+      (methodName.toLowerCase().includes('cod')
+        ? 'COD_ORDER'
+        : 'WEB_TXN_' + Math.floor(100000 + Math.random() * 900000));
+
+    const payload = {
+      customerName: address.name || 'Guest Customer',
+      customerMobile: cleanMob,
+      deliveryAddress: `${address.houseNo ? address.houseNo + ', ' : ''}${address.street || 'Ichapuram'}, ${address.landmark ? 'Near ' + address.landmark + ', ' : ''}${address.district || 'Ichapuram'}, ${address.state || 'Andhra Pradesh'} - ${address.pincode || '532484'}`,
       shopId: selectedShop ? selectedShop.id : 1,
-      items: orderItemsDesc,
-      totalAmount: totalAmount,
+      shopName: selectedShop ? selectedShop.shopName || selectedShop.name : 'Foodiee Store',
+      items: cart.map((i) => `${i.qty}x ${i.name}`).join(', '),
+      totalAmount: rawTotalAmount,
+      deliveryFee,
       paymentMethod: methodName,
+      paymentStatus: methodName.toLowerCase().includes('cod') ? 'PENDING_COD' : 'PAID',
+      transactionId: txnId,
       status: 'Pending Approval',
-      latitude: address.latitude || 18.5793,
-      longitude: address.longitude || 84.4452
+      shopLat,
+      shopLng,
+      customerLat: custLat,
+      customerLng: custLng,
     };
 
     try {
-      const response = await fetch("${API_BASE_URL}/api/orders/place", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newOrderPayload),
+      const res = await fetch(`${API_BASE_URL}/api/orders/place`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
 
-      if (response.ok) {
-        const savedOrder = await response.json();
+      const savedOrder = res.ok ? await res.json() : payload;
 
-        if (methodName.includes('Wallet')) {
-          const debitPayload = {
-            transactionId: "WAL_DEBIT_" + Math.floor(100000 + Math.random() * 900000),
-            customerMobile: address.mobile,
-            totalAmount: totalAmount,
-            paymentMethod: 'Wallet Deduction',
-            paymentStatus: 'SUCCESS',
-            shopId: selectedShop ? selectedShop.id : 1
-          };
-
-          await fetch("`${API_BASE_URL}/api/payments/process`", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(debitPayload),
-          });
-
-          setWalletBalance(prev => prev - totalAmount);
-          setPaymentHistory(prev => [{
-            id: debitPayload.transactionId,
+      if (walletDeduction > 0) {
+        setWalletBalance((prev) => Math.max(0, Number(prev || 0) - walletDeduction));
+        setPaymentHistory((prev) => [
+          {
+            id: `${txnId}_W`,
             type: 'DEBIT',
-            method: `Paid for Order (${savedOrder.shopName || 'Store'})`,
-            amount: totalAmount,
-            date: 'Just now',
-            status: 'Success'
-          }, ...prev]);
-        } 
-        else if (methodName.includes('Razorpay')) {
-          const rzpPayload = {
-            transactionId: "ORD_RAZOR_" + Math.floor(100000 + Math.random() * 900000),
-            customerMobile: address.mobile,
-            totalAmount: totalAmount,
-            paymentMethod: 'Razorpay Online Checkout',
-            paymentStatus: 'SUCCESS',
-            shopId: selectedShop ? selectedShop.id : 1
-          };
-
-          await fetch("`${API_BASE_URL}/api/payments/process`", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(rzpPayload),
-          });
-
-          setPaymentHistory(prev => [{
-            id: rzpPayload.transactionId,
-            type: 'DEBIT',
-            method: 'Razorpay Online Checkout',
-            amount: totalAmount,
-            date: 'Just now',
-            status: 'Success'
-          }, ...prev]);
-        }
-
-        const formattedOrder = {
-          id: savedOrder.orderId || savedOrder.id || '#ORD-' + Math.floor(1000 + Math.random() * 9000),
-          type: selectedCategory || 'Food',
-          shop: savedOrder.shopName || (selectedShop ? selectedShop.name : 'Store'),
-          items: savedOrder.items || newOrderPayload.items,
-          total: savedOrder.totalAmount || totalAmount,
-          date: 'Just now',
-          status: savedOrder.status || 'Pending Approval',
-          deliveryOtp: savedOrder.deliveryOtp || savedOrder.delivery_otp || null,
-          rating: null
-        };
-
-        setBackendOrders(prev => [formattedOrder, ...prev]);
-        setSuccessReceipt(formattedOrder);
-        setIsPaymentScreen(false);
-        setSelectedCategory(null);
-        setSelectedShop(null);
-        setCart([]);
-        setDiscount(0);
-        setPromoCode('');
-        setRiderTip(0);
-        
-        triggerScratchCard(totalAmount);
-
-        toast.success('🎉 Order Placed & Saved to History Successfully!');
-      } else {
-        toast.error('❌ Failed to place order in backend server.');
+            method: `Wallet Used (${payload.shopName})`,
+            amount: walletDeduction,
+            date: new Date().toLocaleString(),
+            status: 'Success',
+          },
+          ...prev,
+        ]);
       }
-    } catch (error) {
-      console.error("Order error:", error);
-      toast.error('❌ Server connection error.');
-    }
-  };
 
-  const handlePayment = async (method) => {
-    if (method.includes('Wallet') && walletBalance < totalAmount) {
-      toast.error('❌ Insufficient Wallet Balance! Please add money.');
-      return;
-    }
+      if (totalAmount > 0 && !methodName.toLowerCase().includes('cod')) {
+        setPaymentHistory((prev) => [
+          {
+            id: txnId,
+            type: 'DEBIT',
+            method: `${methodName} (${payload.shopName})`,
+            amount: totalAmount,
+            date: new Date().toLocaleString(),
+            status: 'Success',
+          },
+          ...prev,
+        ]);
+      }
 
-    if (method.includes('Razorpay')) {
-      const options = {
-        key: "rzp_test_TTbofIebO8RB99",
-        amount: totalAmount * 100,
-        currency: "INR",
-        name: "Foodiee Delivery App",
-        description: `Order Payment for Print / Store`,
-        image: "https://api.dicebear.com/7.x/avataaars/svg?seed=Foodiee",
-        handler: async function (response) {
-          await processOrderCompletion('Razorpay Online');
-        },
-        prefill: {
-          name: address.name,
-          email: "user@foodiee.com",
-          contact: address.mobile
-        },
-        theme: {
-          color: "#fc8019"
-        }
+      const formattedOrder = {
+        id: savedOrder.id || Date.now(),
+        orderId: savedOrder.orderId || `#ORD-${savedOrder.id || Math.floor(1000 + Math.random() * 9000)}`,
+        transactionId: savedOrder.transactionId || txnId,
+        shopName: savedOrder.shopName || payload.shopName,
+        items: savedOrder.items || payload.items,
+        totalAmount: savedOrder.totalAmount ?? rawTotalAmount,
+        deliveryFee,
+        paymentMethod: methodName,
+        status: savedOrder.status || 'Pending Approval',
+        deliveryOtp: savedOrder.deliveryOtp || null,
+        customerName: payload.customerName,
+        customerMobile: cleanMob,
+        deliveryAddress: payload.deliveryAddress,
+        shopLat,
+        shopLng,
+        customerLat: custLat,
+        customerLng: custLng,
+        date: new Date().toLocaleString(),
       };
 
-      const rzp = new window.Razorpay(options);
-      rzp.open();
+      setBackendOrders((prev) => [formattedOrder, ...prev]);
+      setReceiptModalOrder(formattedOrder);
+      setIsPaymentScreen(false);
+      setSelectedCategory(null);
+      setSelectedShop(null);
+      setCart([]);
+      setDiscount(0);
+      setPromoCode('');
+      setRiderTip(0);
+      setUseWalletBalance(false);
+      setUpiIdInput('');
+      triggerScratchCard(formattedOrder.orderId);
+      toast.success('🎉 Order placed successfully!');
+    } catch (err) {
+      console.error('Order placement error:', err);
+      toast.error('Failed to place order. Please try again.');
+    } finally {
+      setIsPlacingOrder(false);
+    }
+  };
+  const handleOnlinePay = async (channelLabel = 'Razorpay Online', uiChannel = 'razorpay') => {
+    if (isPlacingOrder || cart.length === 0) return;
+
+    const amtRupees = Number(totalAmount || 0);
+    if (amtRupees <= 0) {
+      await processOrderCompletion('Foodiee Wallet');
       return;
     }
 
-    await processOrderCompletion(method);
-  };
-
-  const submitRating = (orderId) => {
-    setBackendOrders(backendOrders.map(o => (o.id === orderId || o.orderId === orderId) ? { ...o, rating: stars } : o));
-    setRatingModal(null);
-    toast.success('⭐ Thank you for your feedback!');
-  };
-
-  const sendChatMessage = (e) => {
-    e.preventDefault();
-    if (!inputMsg.trim()) return;
-    setChatMessages([...chatMessages, { sender: 'user', text: inputMsg }, { sender: 'support', text: 'Thanks for reaching out! Our delivery partner is assigned.' }]);
-    setInputMsg('');
-  };
-
-  const toggleFavorite = (shop) => {
-    if (favorites.some(f => f.id === shop.id)) {
-      setFavorites(favorites.filter(f => f.id !== shop.id));
-      toast.success(`Removed ${shop.name} from Favorites`);
-    } else {
-      setFavorites([...favorites, shop]);
-      toast.success(`Added ${shop.name} to Favorites ❤️`);
+    const amountPaise = Math.round(amtRupees * 100);
+    if (amountPaise < 100) {
+      toast.error('❌ Minimum payment amount is ₹1.00 (100 paise)');
+      return;
     }
-  };
 
-  const dynamicShops = allShops
-    .filter(shop => {
-      const shopCat = (shop.category || '').toUpperCase();
-      const targetCat = (selectedCategory || '').toUpperCase();
-      if (targetCat === 'FOOD') return shopCat === 'FOOD' || shopCat === 'RESTAURANT';
-      if (targetCat === 'GROCERY') return shopCat === 'GROCERY' || shopCat === 'SUPERMARKET';
-      return true;
-    })
-    .map(shop => {
-      const shopItems = backendFoodItems.filter(item =>
-        item.restaurantId === shop.id || item.restaurantId === Number(shop.id) || item.shopId === shop.id || item.shopId === Number(shop.id)
-      );
-
-      const categoriesMap = {};
-      shopItems.forEach(item => {
-        const cat = item.category || 'General';
-        if (!categoriesMap[cat]) categoriesMap[cat] = [];
-        categoriesMap[cat].push(item);
+    const loadingToast = toast.loading('⏳ Creating payment order...');
+    let orderData;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/payments/create-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: amountPaise,
+          amountPaise,
+          currency: 'INR',
+          channel: uiChannel,
+          receipt: `foodiee_${Date.now()}`,
+        }),
       });
+      orderData = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(orderData.error || 'Order creation failed');
+      }
+    } catch (err) {
+      toast.dismiss(loadingToast);
+      toast.error(`❌ ${err.message}`);
+      return;
+    }
+    toast.dismiss(loadingToast);
 
-      return {
-        id: shop.id,
-        name: shop.shopName || shop.name || 'Local Store', 
-        imageUrl: (shop.imageUrl && shop.imageUrl.trim() !== '') ? shop.imageUrl : 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5',
-        rating: shop.rating ? `${shop.rating} ⭐` : '4.8 ⭐',
-        time: shop.deliveryTime || '15 mins',
-        category: shop.category || 'Food & Tiffins',
-        address: shop.address || 'Main Road, Ichapuram',
-        categories: categoriesMap,
-        items: shopItems
+    const createdOrderId = orderData.order_id || orderData.orderId;
+    const keyToUse = orderData.keyId || RAZORPAY_KEY_ID || 'rzp_test_TTbofIebO8RB99';
+
+    if (!createdOrderId || !keyToUse) {
+      toast.error('❌ Missing Razorpay order_id or key');
+      return;
+    }
+
+    const cleanUpiVpa = String(upiIdInput || '').trim();
+    const safeContact = String(address?.mobile || '')
+      .replace(/\D/g, '')
+      .slice(-10);
+
+    try {
+      const RazorpayConstructor = await loadRazorpayCheckoutScript();
+      const options = {
+        key: keyToUse,
+        amount: orderData.amount ?? amountPaise,
+        currency: orderData.currency || 'INR',
+        order_id: createdOrderId,
+        name: 'Foodiee Delivery App',
+        description: `${channelLabel} - ${selectedShop?.shopName || selectedShop?.name || 'Foodiee Store'}`,
+        image: logoImg,
+        prefill: {
+          name: address?.name || 'Guest Customer',
+          email: 'user@foodiee.com',
+          ...(safeContact.length === 10 ? { contact: safeContact } : {}),
+          ...(cleanUpiVpa && cleanUpiVpa.includes('@') ? { vpa: cleanUpiVpa } : {}),
+        },
+        theme: { color: '#fc8019' },
+        handler: async function (response) {
+          try {
+            const verified = await verifyRazorpaySignatureOnBackend(response, {
+              purpose: 'ORDER',
+              amount: amtRupees,
+            });
+            await processOrderCompletion(
+              channelLabel,
+              verified.transactionId || response.razorpay_payment_id
+            );
+          } catch (verifyErr) {
+            toast.error(`❌ ${verifyErr.message}`);
+          }
+        },
+        modal: {
+          ondismiss: function () {
+            toast.error('Payment cancelled');
+          },
+        },
       };
-    });
+
+      const rzp = new RazorpayConstructor(options);
+      rzp.on('payment.failed', function (resp) {
+        toast.error(`❌ Payment failed: ${resp.error?.description || 'Please try again'}`);
+      });
+      rzp.open();
+    } catch (err) {
+      toast.error(`❌ ${err.message || 'Unable to open Razorpay checkout'}`);
+    }
+  };
+
+  const handleUpiIdPay = async () => {
+    const cleanUpi = upiIdInput.trim();
+    if (!cleanUpi || !cleanUpi.includes('@')) {
+      toast.error('Enter a valid UPI ID (e.g. name@ybl)');
+      return;
+    }
+    if (Number(totalAmount || 0) <= 0) {
+      await processOrderCompletion('Foodiee Wallet');
+      return;
+    }
+    await handleOnlinePay(`UPI (${cleanUpi})`, 'upi');
+  };
+
+
+  const downloadReceiptPdf = (ord) => {
+    if (!ord) return;
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18);
+    doc.setTextColor(252, 128, 25);
+    doc.text('FOODIEE - ORDER RECEIPT', 15, 20);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(30, 41, 59);
+    doc.text(`Order ID: ${ord.orderId || ord.id}`, 15, 32);
+    doc.text(`Customer: ${ord.customerName || address.name} (${ord.customerMobile || address.mobile})`, 15, 38);
+    doc.text(`Store: ${ord.shopName || ord.shop}`, 15, 44);
+    doc.text(`Status: ${ord.status || 'Confirmed'}`, 15, 50);
+    doc.text(`Payment: ${ord.paymentMethod || 'Online'}`, 15, 56);
+    doc.text(`Items: ${ord.items || '-'}`, 15, 64, { maxWidth: 180 });
+    doc.text(`Address: ${ord.deliveryAddress || '-'}`, 15, 76, { maxWidth: 180 });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(22, 163, 74);
+    doc.text(`Total Paid: Rs. ${Number(ord.totalAmount || 0).toFixed(2)}`, 15, 92);
+
+    doc.save(`Foodiee_Receipt_${String(ord.orderId || ord.id).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
+    toast.success('Receipt PDF downloaded!');
+  };
+
+  const filteredShops = allShops.filter((shop) => {
+    const rawCat = String(shop.category || shop.shopCategory || '').toUpperCase();
+    const target = String(selectedCategory || '').toUpperCase();
+    const q = searchQuery.trim().toLowerCase();
+
+    if (q) {
+      const shopMatch =
+        (shop.shopName || shop.name || '').toLowerCase().includes(q) ||
+        rawCat.toLowerCase().includes(q);
+      const itemMatch = backendFoodItems.some(
+        (it) =>
+          String(it.shopId ?? it.restaurantId ?? '') === String(shop.id) &&
+          (it.itemName || it.name || '').toLowerCase().includes(q)
+      );
+      return shopMatch || itemMatch;
+    }
+
+    if (!target) return true;
+    if (target.includes('MEAT') || target.includes('SEAFOOD')) {
+      return (
+        rawCat.includes('MEAT') ||
+        rawCat.includes('SEAFOOD') ||
+        rawCat.includes('CHICKEN') ||
+        rawCat.includes('MUTTON') ||
+        rawCat.includes('FISH') ||
+        rawCat.includes('PRAWN')
+      );
+    }
+    if (target.includes('MEDICINE') || target.includes('PHARMACY')) {
+      return rawCat.includes('MEDICINE') || rawCat.includes('PHARMACY') || rawCat.includes('MEDICAL');
+    }
+    if (target.includes('DAIRY')) {
+      return rawCat.includes('DAIRY') || rawCat.includes('MILK');
+    }
+    if (target.includes('FRUIT')) {
+      return rawCat.includes('FRUIT');
+    }
+    if (target.includes('PUJA') || target.includes('POOJA')) {
+      return rawCat.includes('PUJA') || rawCat.includes('POOJA');
+    }
+    if (target.includes('VEGETABLE')) {
+      return rawCat.includes('VEG') || rawCat.includes('GROCERY') || rawCat.includes('MART');
+    }
+    if (target.includes('GROCERY')) {
+      return rawCat.includes('GROCERY') || rawCat.includes('MART');
+    }
+    if (target.includes('FOOD')) {
+      return rawCat.includes('FOOD') || rawCat.includes('RESTAURANT') || rawCat.includes('TIFFIN') || !rawCat;
+    }
+    return rawCat.includes(target);
+  });
+
+  const myReferralCode = `FOOD${String(address.mobile || '9123456789').replace(/\D/g, '').slice(-5).padStart(5, '0')}`;
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-0 sm:p-6 font-sans">
-      <div className="w-full max-w-[1000px] h-[100dvh] sm:h-[90vh] bg-slate-900 sm:rounded-[2.5rem] sm:shadow-2xl sm:border-[6px] sm:border-slate-800 flex flex-col relative overflow-hidden text-gray-900 dark:text-white"> 
-        <Toaster />
+    <div className={`min-h-screen w-full overflow-x-hidden flex flex-col font-sans ${darkMode ? 'bg-slate-950 text-white' : 'bg-gray-50 text-gray-900'}`}>
+      <Toaster />
 
-        {/* --- FULL WALLET HISTORY POPUP MODAL --- */}
-        {isWalletHistoryOpen && (
-          <div className="absolute inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-fadeIn">
-            <div className="bg-slate-900 border border-amber-500/50 w-full max-w-sm rounded-[32px] p-5 text-white space-y-4 shadow-2xl overflow-y-auto max-h-[85vh]">
-              <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-xl">📜</span>
-                  <h3 className="text-sm font-black text-amber-400">Complete Wallet History</h3>
+      {/* Header */}
+      <header className={`sticky top-0 z-30 w-full border-b px-3 sm:px-6 py-2.5 sm:py-3 ${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white/95 border-gray-200'} backdrop-blur-md`}>
+        <div className="w-full max-w-6xl mx-auto flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('home');
+                setSelectedCategory(null);
+                setSelectedShop(null);
+                setIsPaymentScreen(false);
+                setActiveTrackingOrder(null);
+              }}
+              className="flex items-center gap-2 sm:gap-2.5 text-left cursor-pointer min-w-0"
+            >
+              <img
+                src={logoImg}
+                alt="Foodiee"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-[#fc8019] shrink-0"
+              />
+              <div className="min-w-0">
+                <h1 className="text-sm sm:text-base font-black text-[#fc8019] leading-tight truncate">Foodiee</h1>
+                <p className="text-[10px] sm:text-xs text-slate-400 truncate max-w-[160px] sm:max-w-xs">
+                  {address.street ? `${address.street}, ${address.district}` : 'Ichapuram Fast Delivery'}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowNotificationModal(true)}
+                className="relative p-2 rounded-xl bg-slate-800 text-amber-400 cursor-pointer"
+                title="Offers & Alerts"
+              >
+                <Bell size={15} />
+                {notifications.some((n) => n.unread) && (
+                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDarkMode(!darkMode)}
+                className="px-2 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold bg-slate-800 text-amber-400 flex items-center gap-1 cursor-pointer"
+              >
+                {darkMode ? <Sun size={13} /> : <Moon size={13} />}
+                <span className="hidden sm:inline">{darkMode ? 'Day' : 'Night'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('wallet')}
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black bg-[#fc8019]/15 text-[#fc8019] border border-[#fc8019]/40 flex items-center gap-1 cursor-pointer"
+              >
+                <Wallet size={13} /> ₹{walletBalance.toFixed(0)}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsDrawerOpen(true)}
+                className="p-2 rounded-xl bg-slate-800 text-slate-200 cursor-pointer"
+              >
+                <Menu size={16} />
+              </button>
+            </div>
+          </div>
+
+          <div className={`flex items-center gap-2 px-3 sm:px-4 py-2 rounded-2xl border ${darkMode ? 'bg-slate-800/80 border-slate-700' : 'bg-gray-100 border-gray-200'}`}>
+            <Search size={15} className="text-slate-400 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search food, groceries, medicine, dairy, fruits or puja samagri..."
+              className="bg-transparent outline-none text-xs sm:text-sm font-semibold w-full"
+            />
+            {searchQuery && (
+              <button type="button" onClick={() => setSearchQuery('')} className="text-xs text-slate-400 cursor-pointer">
+                ✕
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Notification Modal */}
+      {showNotificationModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-md rounded-3xl p-5 space-y-3 text-xs">
+            <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+              <span className="font-black text-sm text-amber-400">Offers & Updates</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotificationModal(false);
+                  setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+                }}
+                className="text-slate-400 cursor-pointer"
+              >
+                <XCircle size={18} />
+              </button>
+            </div>
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {notifications.map((n) => (
+                <div key={n.id} className="bg-slate-800/80 border border-slate-700 p-3 rounded-2xl space-y-1">
+                  <p className="font-black text-amber-400">{n.title}</p>
+                  <p className="text-slate-300 text-[11px]">{n.desc}</p>
                 </div>
-                <button onClick={() => setIsWalletHistoryOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                  <XCircle size={22} />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Side Drawer */}
+      {isDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/60">
+          <div className={`w-72 sm:w-80 h-full p-5 space-y-2.5 text-xs sm:text-sm font-bold ${darkMode ? 'bg-slate-900 text-white' : 'bg-white text-gray-900'}`}>
+            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
+              <span className="font-black text-sm text-[#fc8019]">Foodiee Menu</span>
+              <button type="button" onClick={() => setIsDrawerOpen(false)} className="text-slate-400 cursor-pointer">
+                ✕
+              </button>
+            </div>
+            <button type="button" onClick={() => { setActiveTab('home'); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              🏠 Home
+            </button>
+            <button type="button" onClick={() => { setActiveTab('history'); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              📦 Order History
+            </button>
+            <button type="button" onClick={() => { setActiveTab('wallet'); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              💰 Wallet (₹{walletBalance.toFixed(2)})
+            </button>
+            <button type="button" onClick={() => { setActiveTab('favorites'); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              ❤️ Favorites ({favorites.length})
+            </button>
+            <button type="button" onClick={() => { setActiveTab('offers'); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              🎁 Scratch Cards & Offers
+            </button>
+            <button type="button" onClick={() => { setActiveTab('refer'); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              🎉 Refer & Earn (₹20)
+            </button>
+            <button type="button" onClick={() => { setActiveTab('profile'); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              📍 Address & Profile
+            </button>
+            <button type="button" onClick={() => { setChatOpen(true); setIsDrawerOpen(false); }} className="w-full text-left p-2.5 rounded-xl hover:bg-slate-800 cursor-pointer">
+              💬 Support Chat
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Scratch Card Modal */}
+      {activeScratchCard && (
+        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-amber-500/50 w-full max-w-xs rounded-3xl p-5 text-center space-y-4">
+            <h3 className="text-base font-black text-amber-400">Scratch & Win 🎁</h3>
+            <div className="relative w-56 h-32 mx-auto rounded-2xl overflow-hidden border border-amber-500/40 flex items-center justify-center bg-emerald-950">
+              <div>
+                <p className="text-[10px] text-emerald-300 uppercase font-bold">Cashback Reward</p>
+                <p className="text-3xl font-black text-emerald-400">₹{activeScratchCard.amount}</p>
+              </div>
+              {scratchProgress < 50 && !activeScratchCard.isScratched && (
+                <canvas
+                  ref={canvasRef}
+                  width={224}
+                  height={128}
+                  onMouseDown={() => setIsDrawing(true)}
+                  onMouseUp={() => setIsDrawing(false)}
+                  onMouseMove={(e) => isDrawing && eraseScratch(e)}
+                  onTouchStart={() => setIsDrawing(true)}
+                  onTouchEnd={() => setIsDrawing(false)}
+                  onTouchMove={eraseScratch}
+                  className="absolute inset-0 cursor-crosshair touch-none"
+                />
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={claimScratchCard}
+              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-2.5 rounded-2xl font-black text-xs cursor-pointer"
+            >
+              Claim ₹{activeScratchCard.amount} to Wallet
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveScratchCard(null)}
+              className="text-xs text-slate-400 underline cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Order Receipt Modal */}
+      {receiptModalOrder && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-emerald-500/50 w-full max-w-md rounded-3xl p-5 space-y-3 text-xs">
+            <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+              <span className="font-black text-sm text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 size={16} /> Order Confirmed
+              </span>
+              <button type="button" onClick={() => setReceiptModalOrder(null)} className="text-slate-400 cursor-pointer">
+                ✕
+              </button>
+            </div>
+            <div className="space-y-1.5 bg-slate-950 p-3.5 rounded-2xl border border-slate-800">
+              <p><b>Order ID:</b> <span className="text-amber-400">{receiptModalOrder.orderId}</span></p>
+              <p><b>Store:</b> {receiptModalOrder.shopName}</p>
+              <p><b>Items:</b> {receiptModalOrder.items}</p>
+              <p><b>Payment:</b> {receiptModalOrder.paymentMethod}</p>
+              <p><b>Total Paid:</b> <span className="text-emerald-400 font-black">₹{Number(receiptModalOrder.totalAmount || 0).toFixed(2)}</span></p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => downloadReceiptPdf(receiptModalOrder)}
+                className="flex-1 bg-amber-500 hover:bg-amber-400 text-slate-950 py-2.5 rounded-2xl font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download size={14} /> PDF Receipt
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiptModalOrder(null)}
+                className="bg-slate-800 px-4 py-2.5 rounded-2xl font-bold text-xs cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 py-4 pb-24 sm:pb-20 space-y-5">
+        {activeTrackingOrder ? (
+          <div className="space-y-4 max-w-3xl mx-auto">
+            <button
+              type="button"
+              onClick={() => setActiveTrackingOrder(null)}
+              className="text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft size={14} /> Back
+            </button>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 shadow-xl">
+              <div className="flex justify-between items-center">
+                <div>
+                  <h3 className="text-sm font-black text-amber-400">{activeTrackingOrder.orderId || activeTrackingOrder.id}</h3>
+                  <p className="text-xs text-slate-300 font-bold">{activeTrackingOrder.shopName}</p>
+                </div>
+                <span className="bg-emerald-500/20 text-emerald-400 px-3 py-1 rounded-full text-xs font-black">
+                  {activeTrackingOrder.status}
+                </span>
+              </div>
+
+              <div className="w-full h-64 sm:h-80 rounded-2xl overflow-hidden border border-slate-700">
+                   <SafeProfileMap
+        centerLat={Number(newAddressInput.latitude) || 19.105061}
+        centerLng={Number(newAddressInput.longitude) || 84.6902551}
+        satelliteView={mapSatelliteView}
+        pinIcon={getCleanPinIcon()}
+        onPickLatLng={async (lat, lng) => {
+          const fixedLat = Number(lat.toFixed(6));
+          const fixedLng = Number(lng.toFixed(7));
+
+          setNewAddressInput((prev) => ({
+            ...prev,
+            latitude: fixedLat,
+            longitude: fixedLng,
+          }));
+
+          const addrStr = await safeReverseGeocode(fixedLat, fixedLng);
+          setNewAddressInput((prev) => ({
+            ...prev,
+            latitude: fixedLat,
+            longitude: fixedLng,
+            ...(addrStr ? { street: addrStr } : {}),
+          }));
+        }}
+      />
+              </div>
+            </div>
+          </div>
+       ) : isPaymentScreen ? (
+          <div className="space-y-4 max-w-2xl mx-auto text-xs sm:text-sm">
+            <button
+              type="button"
+              onClick={() => setIsPaymentScreen(false)}
+              className="text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft size={14} /> Back to Menu
+            </button>
+
+            <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-3.5 rounded-2xl border shadow-sm space-y-2`}>
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] font-extrabold text-gray-400 uppercase flex items-center gap-1">
+                  <MapPin size={13} className="text-[#fc8019]" /> Delivery Address (GPS Synced)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOpen = !isEditingAddress;
+                    setIsEditingAddress(nextOpen);
+                    if (nextOpen) {
+                      setEditableAddress({
+                        ...address,
+                        street: String(address.street || '').startsWith('Live GPS (') ? '' : address.street,
+                      });
+                    }
+                  }}
+                  className="text-[11px] text-[#fc8019] font-black underline cursor-pointer"
+                >
+                  {isEditingAddress ? 'Close' : 'Edit / GPS 📍'}
                 </button>
               </div>
 
-              <div className="space-y-2.5 max-h-[60vh] overflow-y-auto pr-1">
-                {paymentHistory.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-10">No transactions found.</p>
-                ) : (
-                  paymentHistory.map((pay, i) => (
-                    <div key={i} className="bg-slate-800/80 border border-slate-700/70 p-3.5 rounded-2xl flex justify-between items-center text-xs">
-                      <div className="space-y-0.5">
-                        <p className="font-black text-white">{pay.method}</p>
-                        <p className="text-[10px] text-slate-400">{pay.date} • ID: {pay.id}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className={`font-black text-sm ${pay.type === 'CREDIT' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {pay.type === 'CREDIT' ? `+₹${pay.amount}` : `-₹${pay.amount}`}
+              {!isEditingAddress ? (
+                <div className="space-y-0.5">
+                  {address.street || address.houseNo ? (
+                    <>
+                      <p className="text-xs font-bold">
+                        {address.name || 'Guest Customer'} • {address.mobile || '9123456789'}
+                      </p>
+                      <p className="text-[11px] text-gray-400">
+                        {address.houseNo ? `${address.houseNo}, ` : ''}
+                        {formatCleanShopAddress(address.street, 'Ichapuram Main Road')}
+                        {address.landmark ? `, Near ${address.landmark}` : ''}, {address.district || 'Ichapuram'} - {address.pincode || '532484'}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-xs text-orange-400 font-bold">
+                      ⚠️ No delivery address set. Click &apos;Edit / GPS 📍&apos; to add one.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <form onSubmit={handleSaveEditedAddress} className="space-y-2.5 pt-2 border-t border-slate-700 text-xs">
+                  <div
+                    className={
+                      isAddressMapMaximized
+                        ? 'fixed inset-0 z-[99999] bg-slate-950 p-3 flex flex-col gap-2'
+                        : 'space-y-1.5 bg-slate-950 p-2.5 rounded-xl border border-slate-800'
+                    }
+                  >
+                    <div className="flex items-center justify-between gap-1.5 bg-slate-900 border border-slate-800 px-2.5 py-1.5 rounded-xl">
+                      <div className="min-w-0">
+                        <p className="text-[10px] text-amber-400 font-black uppercase truncate">
+                          {addressMapStyle === 'street' ? '🛣️ Street View Map' : '🛰️ Satellite View Map'}
                         </p>
-                        <span className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-md ${pay.type === 'CREDIT' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
-                          {pay.status || 'Success'}
-                        </span>
+                        <p className="text-[10px] text-emerald-400 font-mono">
+                          {Number(editableAddress?.latitude || 19.1135).toFixed(5)},{' '}
+                          {Number(editableAddress?.longitude || 84.6856).toFixed(5)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextStyle = addressMapStyle === 'street' ? 'satellite' : 'street';
+                            setAddressMapStyle(nextStyle);
+                            const map = addressMapRef.current;
+                            if (map) {
+                              if (addressTileLayerRef.current) {
+                                map.removeLayer(addressTileLayerRef.current);
+                              }
+                              const tileUrl =
+                                nextStyle === 'street'
+                                  ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+                                  : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+                              addressTileLayerRef.current = L.tileLayer(tileUrl, { maxZoom: 19 }).addTo(map);
+                            }
+                          }}
+                          className="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer"
+                        >
+                          {addressMapStyle === 'street' ? '🛰️ Satellite' : '🛣️ Street View'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsAddressMapMaximized((prev) => !prev);
+                            setTimeout(() => addressMapRef.current?.invalidateSize(), 150);
+                          }}
+                          className="bg-amber-500 hover:bg-amber-400 text-slate-950 px-2.5 py-1 rounded-lg text-[10px] font-black cursor-pointer"
+                        >
+                          {isAddressMapMaximized ? '🗕 Minimize' : '⛶ Maximize'}
+                        </button>
                       </div>
                     </div>
-                  ))
-                )}
+
+                    <div className={`relative w-full ${isAddressMapMaximized ? 'flex-1' : 'h-60'} rounded-xl overflow-hidden border border-slate-700`}>
+                      <div className="absolute top-2.5 left-2.5 right-2.5 z-[400]">
+                        <div className="bg-white/95 backdrop-blur-md rounded-xl shadow-lg border border-slate-300 flex items-center px-3 py-1.5 gap-2">
+                          <span className="text-slate-600 text-xs">🔍</span>
+                          <input
+  type="text"
+  value={mapSearchText}
+  onChange={(e) => {
+    const val = e.target.value;
+    setMapSearchText(val);
+    clearTimeout(window.__foodieeMapSearchTimer);
+    if (val.trim().length < 3) {
+      setMapSearchResults([]);
+      return;
+    }
+    window.__foodieeMapSearchTimer = setTimeout(async () => {
+      setIsMapSearching(true);
+      try {
+        const query = `${val.trim()}, Ichapuram, Andhra Pradesh, India`;
+        const res = await fetch(
+          `https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&q=${encodeURIComponent(
+            query
+          )}&limit=5`
+        );
+        const data = await res.ok ? await res.json() : [];
+        const list = (Array.isArray(data) ? data : []).map((item, idx) => {
+          const parts = String(item.display_name || '').split(',').map((s) => s.trim());
+          const title = parts[0] || val.trim();
+          const sub = parts.slice(1, 4).join(', ');
+          return {
+            id: `${idx}_${item.lat}_${item.lon}`,
+            title,
+            sub,
+            full: item.display_name || title,
+            lat: Number(parseFloat(item.lat).toFixed(6)),
+            lng: Number(parseFloat(item.lon).toFixed(7)),
+          };
+        });
+        setMapSearchResults(list);
+      } catch {
+        setMapSearchResults([]);
+      } finally {
+        setIsMapSearching(false);
+      }
+    }, 300);
+  }}
+  placeholder="Search area, road, shop or landmark..."
+  className="flex-1 bg-transparent text-slate-900 text-xs font-bold outline-none placeholder:text-slate-400"
+/>
+
+
+                          {mapSearchText && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMapSearchText('');
+                                setMapSearchResults([]);
+                              }}
+                              className="text-slate-500 hover:text-slate-900 font-black text-xs cursor-pointer"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+
+                        {isMapSearching && (
+                          <div className="mt-1 bg-white text-slate-700 text-[10px] font-bold px-3 py-1.5 rounded-lg shadow">
+                            Searching...
+                          </div>
+                        )}
+
+                        {mapSearchResults.length > 0 && (
+                          <div className="mt-1 bg-white rounded-xl shadow-2xl border border-slate-200 max-h-40 overflow-y-auto divide-y divide-slate-100">
+                            {mapSearchResults.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  setMapSearchText(item.title);
+                                  setMapSearchResults([]);
+                                  addressMapRef.current?.setView([item.lat, item.lng], 18);
+                                  addressMarkerRef.current?.setLatLng([item.lat, item.lng]);
+                                  setEditableAddress((prev) => ({
+                                    ...prev,
+                                    latitude: Number(item.lat.toFixed(6)),
+                                    longitude: Number(item.lng.toFixed(6)),
+                                    street: item.full,
+                                  }));
+                                  toast.success(`📍 ${item.title}`);
+                                }}
+                                className="w-full text-left px-3 py-2 hover:bg-amber-50 transition cursor-pointer"
+                              >
+                                <p className="text-[11px] font-black text-slate-900">📍 {item.title}</p>
+                                {item.sub && <p className="text-[9px] text-slate-500 truncate">{item.sub}</p>}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div
+                        ref={(el) => {
+                          if (!el || addressMapRef.current) {
+                            if (addressMapRef.current) {
+                              setTimeout(() => addressMapRef.current?.invalidateSize(), 120);
+                            }
+                            return;
+                          }
+                          const startLat = Number(editableAddress?.latitude) || 19.1135;
+                          const startLng = Number(editableAddress?.longitude) || 84.6856;
+                          const map = L.map(el, { center: [startLat, startLng], zoom: 17, zoomControl: false });
+                          const initialUrl =
+                            addressMapStyle === 'street'
+                              ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+                              : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+
+                          addressTileLayerRef.current = L.tileLayer(initialUrl, { maxZoom: 19 }).addTo(map);
+                          const marker = L.marker([startLat, startLng], {
+                        draggable: true,
+                      icon: getCleanPinIcon(),
+                            }).addTo(map);
+                          addressMapRef.current = map;
+                          addressMarkerRef.current = marker;
+
+                          const updateCoords = async (lat, lng) => {
+                            let addrStr = '';
+                            try {
+                              const r = await fetch(
+                                `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`
+                              );
+                              const d = await r.json();
+                              addrStr = d.display_name || '';
+                            } catch {}
+                            setEditableAddress((prev) => ({
+                              ...prev,
+                              latitude: Number(lat.toFixed(6)),
+                              longitude: Number(lng.toFixed(6)),
+                              ...(addrStr ? { street: addrStr } : {}),
+                            }));
+                          };
+
+                          marker.on('dragend', () => {
+                            const p = marker.getLatLng();
+                            updateCoords(p.lat, p.lng);
+                          });
+
+                          map.on('click', (ev) => {
+                            marker.setLatLng(ev.latlng);
+                            updateCoords(ev.latlng.lat, ev.latlng.lng);
+                          });
+
+                          setTimeout(() => map.invalidateSize(), 150);
+                        }}
+                        className="w-full h-full z-10"
+                      />
+
+                      <div className="absolute right-2.5 bottom-5 z-[400] flex flex-col bg-white rounded-xl shadow-xl border border-slate-300 overflow-hidden">
+                        <button
+                          type="button"
+                          title="My Current Location"
+                          onClick={() => {
+                            if (!navigator.geolocation) {
+                              toast.error('❌ GPS సపోర్ట్ లేదు');
+                              return;
+                            }
+                            toast.loading('📍 కరెంట్ లొకేషన్ తీసుకుంటోంది...');
+                            navigator.geolocation.getCurrentPosition(
+                              async (pos) => {
+                                toast.dismiss();
+                                const lat = pos.coords.latitude;
+                                const lng = pos.coords.longitude;
+                                addressMapRef.current?.setView([lat, lng], 18);
+                                addressMarkerRef.current?.setLatLng([lat, lng]);
+                                let addrStr = '';
+                                try {
+                                  const r = await fetch(
+                                    `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`
+                                  );
+                                  const d = await r.json();
+                                  addrStr = d.display_name || '';
+                                } catch {}
+                                setEditableAddress((prev) => ({
+                                  ...prev,
+                                  latitude: Number(lat.toFixed(6)),
+                                  longitude: Number(lng.toFixed(6)),
+                                  ...(addrStr ? { street: addrStr } : {}),
+                                }));
+                                toast.success('📍 కరెంట్ లొకేషన్ పిన్ అయింది!');
+                              },
+                              () => {
+                                toast.dismiss();
+                                toast.error('❌ లొకేషన్ పర్మిషన్ ఇవ్వండి');
+                              },
+                              { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+                            );
+                          }}
+                          className="w-9 h-9 border-b border-slate-200 text-slate-950 font-black text-base hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                        >
+                          ⊕
+                        </button>
+                        <button
+                          type="button"
+                          title="Zoom In"
+                          onClick={() => addressMapRef.current?.zoomIn()}
+                          className="w-9 h-8 border-b border-slate-200 text-slate-950 font-black text-lg hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          title="Zoom Out"
+                          onClick={() => addressMapRef.current?.zoomOut()}
+                          className="w-9 h-8 text-slate-950 font-black text-lg hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+                        >
+                          −
+                        </button>
+                      </div>
+                    </div>
+
+                    {isAddressMapMaximized && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAddressMapMaximized(false);
+                          setTimeout(() => addressMapRef.current?.invalidateSize(), 150);
+                        }}
+                        className="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-3 rounded-xl font-black text-xs shadow-lg cursor-pointer"
+                      >
+                        ✓ Confirm Pin & Minimize Map
+                      </button>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] text-slate-400 font-bold uppercase">Customer Name</label>
+                    <input
+                      type="text"
+                      value={editableAddress.name || ''}
+                      onChange={(e) => setEditableAddress({ ...editableAddress, name: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 p-2 rounded-xl text-xs font-bold text-white outline-none mt-0.5"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] text-slate-400 font-bold uppercase">Flat/House No</label>
+                    <input
+                      type="text"
+                      value={editableAddress.houseNo || ''}
+                      onChange={(e) => setEditableAddress({ ...editableAddress, houseNo: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 p-2 rounded-xl text-xs font-bold text-white outline-none mt-0.5"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] text-slate-400 font-bold uppercase">Apartment / Area / Street</label>
+                    <input
+                      type="text"
+                      value={editableAddress.street || ''}
+                      onChange={(e) => setEditableAddress({ ...editableAddress, street: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 p-2 rounded-xl text-xs font-bold text-white outline-none mt-0.5"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] text-slate-400 font-bold uppercase">Landmark</label>
+                    <input
+                      type="text"
+                      value={editableAddress.landmark || ''}
+                      onChange={(e) => setEditableAddress({ ...editableAddress, landmark: e.target.value })}
+                      className="w-full bg-slate-900 border border-slate-700 p-2 rounded-xl text-xs font-bold text-white outline-none mt-0.5"
+                    />
+                  </div>
+
+                  <div className="flex gap-2">
+                    <div className="flex-1">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase">District</label>
+                      <input
+                        type="text"
+                        value={editableAddress.district || ''}
+                        onChange={(e) => setEditableAddress({ ...editableAddress, district: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-700 p-2 rounded-xl text-xs font-bold text-white outline-none mt-0.5"
+                        required
+                      />
+                    </div>
+                    <div className="w-28">
+                      <label className="text-[10px] text-slate-400 font-bold uppercase">Pincode</label>
+                      <input
+                        type="text"
+                        value={editableAddress.pincode || ''}
+                        onChange={(e) => setEditableAddress({ ...editableAddress, pincode: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-700 p-2 rounded-xl text-xs font-bold text-white outline-none mt-0.5"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2 bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+                    <div className="flex-1">
+                      <label className="text-[10px] text-amber-400 font-bold uppercase">Latitude (Lat)</label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={editableAddress.latitude || ''}
+                        onChange={(e) =>
+                          setEditableAddress({ ...editableAddress, latitude: parseFloat(e.target.value) })
+                        }
+                        className="w-full bg-slate-900 border border-slate-700 p-1.5 rounded-lg text-xs font-bold text-amber-300 outline-none mt-0.5"
+                        placeholder="19.1135"
+                      />
+                    </div>
+                    <div className="flex-1">
+                      <label className="text-[10px] text-amber-400 font-bold uppercase">Longitude (Lng)</label>
+                      <input
+                        type="number"
+                        step="any"
+                        value={editableAddress.longitude || ''}
+                        onChange={(e) =>
+                          setEditableAddress({ ...editableAddress, longitude: parseFloat(e.target.value) })
+                        }
+                        className="w-full bg-slate-900 border border-slate-700 p-1.5 rounded-lg text-xs font-bold text-amber-300 outline-none mt-0.5"
+                        placeholder="84.6856"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className={`w-full py-2.5 rounded-xl font-black text-xs shadow mt-1 transition ${
+                      hasValidCoordinates(editableAddress)
+                        ? 'bg-[#fc8019] text-slate-950 cursor-pointer'
+                        : 'bg-slate-700 text-slate-300 cursor-pointer border border-amber-500/40'
+                    }`}
+                  >
+                    Save Address & GPS
+                  </button>
+                </form>
+              )}
+            </div>
+
+            <div className={`${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-2.5`}>
+              <span className="font-black text-slate-400 uppercase text-xs">Order Summary</span>
+              {cart.map((c) => (
+                <div key={c.id} className="flex justify-between items-center py-1 border-b border-slate-800/60 gap-2">
+                  <span className="font-bold truncate">{c.name}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setCart(cart.map((x) => (x.id === c.id ? { ...x, qty: x.qty - 1 } : x)).filter((x) => x.qty > 0))}
+                      className="px-2 py-0.5 rounded bg-slate-800 cursor-pointer"
+                    >
+                      -
+                    </button>
+                    <span className="font-black">{c.qty}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCart(cart.map((x) => (x.id === c.id ? { ...x, qty: x.qty + 1 } : x)))}
+                      className="px-2 py-0.5 rounded bg-slate-800 cursor-pointer"
+                    >
+                      +
+                    </button>
+                    <span className="font-black w-14 text-right">₹{c.price * c.qty}</span>
+                  </div>
+                </div>
+              ))}
+
+              <div className="flex justify-between text-slate-400 pt-1 text-xs">
+                <span>Delivery Fee ({distanceKm} km)</span>
+                <span>{deliveryFee === 0 ? 'FREE' : `₹${deliveryFee}`}</span>
+              </div>
+              {discount > 0 && (
+                <div className="flex justify-between text-emerald-400 font-bold text-xs">
+                  <span>Promo Discount</span>
+                  <span>-₹{discount}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-sm font-black pt-2 border-t border-slate-800">
+                <span>To Pay</span>
+                <span className="text-[#fc8019]">₹{totalAmount.toFixed(2)}</span>
+              </div>
+            </div>
+
+            <div className={`${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-3`}>
+              <div className="flex justify-between items-center">
+                <span className="font-bold flex items-center gap-1.5 text-xs sm:text-sm"><Users size={14} /> Split Bill</span>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setSplitPeople(Math.max(1, splitPeople - 1))} className="px-2.5 py-1 rounded-lg bg-slate-800 cursor-pointer">-</button>
+                  <span className="font-black">{splitPeople}</span>
+                  <button type="button" onClick={() => setSplitPeople(splitPeople + 1)} className="px-2.5 py-1 rounded-lg bg-slate-800 cursor-pointer">+</button>
+                </div>
+              </div>
+              {splitPeople > 1 && <p className="text-emerald-400 font-bold text-xs">Each person: ₹{splitAmount}</p>}
+
+              <div className="grid grid-cols-4 gap-2 text-xs">
+                {[0, 10, 20, 50].map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setRiderTip(t)}
+                    className={`py-2 rounded-xl font-bold cursor-pointer ${riderTip === t ? 'bg-[#fc8019] text-slate-950' : 'bg-slate-800'}`}
+                  >
+                    {t === 0 ? 'No Tip' : `₹${t}`}
+                  </button>
+                ))}
               </div>
 
-              <button 
-                onClick={() => setIsWalletHistoryOpen(false)} 
-                className="w-full bg-[#fc8019] hover:bg-[#e07015] text-slate-950 py-3 rounded-2xl font-black text-xs shadow-lg cursor-pointer transition"
-              >
-                Close History
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* --- EDIT PROFILE & ADDRESS MODAL --- */}
-        {isEditProfileModalOpen && (
-          <div className="absolute inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-fadeIn">
-            <div className="bg-slate-900 border border-amber-500/50 w-full max-w-sm rounded-[32px] p-6 text-white space-y-4 shadow-2xl overflow-y-auto max-h-[90vh]">
-              <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-                <h3 className="text-sm font-black text-amber-400">Edit Name & Address</h3>
-                <button onClick={() => setIsEditProfileModalOpen(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                  <XCircle size={22} />
+              <div className="flex gap-2 pt-1 text-xs">
+                <input
+                  type="text"
+                  value={promoCode}
+                  onChange={(e) => setPromoCode(e.target.value)}
+                  placeholder="Promo code"
+                  className="flex-1 bg-slate-800 border border-slate-700 px-3 py-2 rounded-xl outline-none uppercase"
+                />
+                <button type="button" onClick={applyPromo} className="bg-slate-700 px-4 rounded-xl font-black cursor-pointer">
+                  Apply
                 </button>
               </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[10px] font-extrabold text-slate-400 uppercase mb-1">Customer Name</label>
-                  <input 
-                    type="text" 
-                    value={editProfileName} 
-                    onChange={(e) => setEditProfileName(e.target.value)} 
-                    className="w-full bg-slate-800 border border-slate-700 p-3 rounded-2xl text-xs font-bold text-white outline-none" 
-                    placeholder="Enter your name" 
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-extrabold text-slate-400 uppercase mb-1">Street / Area Address</label>
-                  <input 
-                    type="text" 
-                    value={address.street || ''} 
-                    onChange={(e) => setAddress({...address, street: e.target.value})} 
-                    className="w-full bg-slate-800 border border-slate-700 p-3 rounded-2xl text-xs font-bold text-white outline-none" 
-                    placeholder="Enter street/area" 
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-extrabold text-slate-400 uppercase mb-1">Landmark</label>
-                  <input 
-                    type="text" 
-                    value={address.landmark || ''} 
-                    onChange={(e) => setAddress({...address, landmark: e.target.value})} 
-                    className="w-full bg-slate-800 border border-slate-700 p-3 rounded-2xl text-xs font-bold text-white outline-none" 
-                    placeholder="Enter landmark" 
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-extrabold text-slate-400 uppercase mb-1">District</label>
-                  <input 
-                    type="text" 
-                    value={address.district || ''} 
-                    onChange={(e) => setAddress({...address, district: e.target.value})} 
-                    className="w-full bg-slate-800 border border-slate-700 p-3 rounded-2xl text-xs font-bold text-white outline-none" 
-                    placeholder="Enter district" 
-                  />
-                </div>
-              </div>
-
-              <button 
-                onClick={() => {
-                  setAddress(prev => ({ ...prev, name: editProfileName }));
-                  setIsEditProfileModalOpen(false);
-                  toast.success('✓ Profile name & address updated successfully!');
-                }} 
-                className="w-full bg-[#fc8019] hover:bg-[#e07015] text-slate-950 py-3.5 rounded-2xl font-black text-xs shadow-lg cursor-pointer transition mt-2"
-              >
-                Save Changes
-              </button>
             </div>
-          </div>
-        )}
 
-        {/* --- INTERACTIVE SCRATCH CARD REWARD MODAL --- */}
-        {scratchCardModal && (
-          <div className="absolute inset-0 bg-black/85 backdrop-blur-md flex items-center justify-center z-50 p-4 animate-fadeIn">
-            <div className="bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 border-2 border-amber-500/60 w-full max-w-xs rounded-[36px] p-6 text-white text-center space-y-5 shadow-2xl relative overflow-hidden">
-              <div className="absolute -top-10 -right-10 w-32 h-32 bg-amber-500/20 rounded-full blur-2xl"></div>
-              
-              <div className="space-y-1">
-                <span className="bg-amber-500/20 text-amber-400 text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider">Ichapuram Reward</span>
-                <h3 className="text-xl font-black text-white mt-1">Scratch & Win! 🎁</h3>
-                <p className="text-xs text-slate-400">You've unlocked a secret cashback reward.</p>
+            {/* Payment Section (Matches image_d371ef.png) */}
+            <div className="space-y-3.5 text-xs">
+              {/* 1. WALLET */}
+              <div className={`${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-2.5`}>
+                <span className="font-black text-slate-400 uppercase tracking-wider text-[11px] block">
+                  1. WALLET
+                </span>
+                <label className="flex items-center justify-between bg-slate-800/80 border border-slate-700/70 px-3.5 py-3 rounded-2xl cursor-pointer">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-base">💰</span>
+                    <span className="font-black text-white text-xs sm:text-sm">foodiee Wallet</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-emerald-400 font-black text-xs sm:text-sm">
+                      Bal: ₹{walletBalance.toFixed(2)}
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={useWalletBalance}
+                      onChange={(e) => setUseWalletBalance(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[#fc8019] cursor-pointer"
+                    />
+                  </div>
+                </label>
               </div>
 
-              <div 
-                onClick={handleScratchAction}
-                className={`w-full h-36 rounded-3xl flex flex-col items-center justify-center cursor-pointer transition-all duration-500 relative overflow-hidden shadow-inner border-2 ${
-                  isScratched 
-                    ? 'bg-gradient-to-br from-emerald-600 to-teal-700 border-emerald-400' 
-                    : 'bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-500 border-amber-300 animate-pulse'
-                }`}
-              >
-                {!isScratched ? (
-                  <div className="space-y-2 p-4">
-                    <span className="text-3xl">🪙</span>
-                    <p className="text-xs font-black text-slate-950 uppercase tracking-widest bg-white/40 px-3 py-1 rounded-xl backdrop-blur-sm">
-                      Tap to Scratch Here!
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-1 animate-fadeIn">
-                    <p className="text-[10px] uppercase font-bold text-emerald-200 tracking-wider">You Won</p>
-                    <h2 className="text-4xl font-black text-white tracking-tight">₹{scratchCardModal.amount}</h2>
-                    <p className="text-[10px] text-emerald-100 font-bold">Credited to Wallet 🟢</p>
-                  </div>
-                )}
-              </div>
-
-              <button 
-                onClick={() => {
-                  if (!isScratched) handleScratchAction();
-                  setScratchCardModal(null);
-                }} 
-                className="w-full bg-[#fc8019] hover:bg-[#e07015] text-slate-950 py-3.5 rounded-2xl font-black text-xs shadow-lg cursor-pointer transition"
-              >
-                {isScratched ? "Awesome, Collect Money!" : "Scratch Now"}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* MAIN APP CONTENT (Direct Dashboard without Login module) */}
-        <div className={`flex flex-col flex-1 w-full h-full font-sans relative overflow-hidden ${darkMode ? 'bg-slate-900 text-white' : 'bg-gray-50 text-gray-900'}`}>
-
-          {/* HEADER WITH LOGO */}
-          <header className={`${darkMode ? 'bg-slate-800/90 border-slate-700' : 'bg-white/90 border-b'} backdrop-blur-md border-b px-4 py-3 shrink-0 shadow-sm z-30 space-y-2`}>
-            <div className="flex items-center justify-between">
-              <button
-                onClick={() => { setActiveTab('home'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }}
-                className="flex items-center gap-2.5 text-left cursor-pointer"
-              >
-                <div className="w-9 h-9 rounded-xl overflow-hidden shadow-md border border-[#fc8019] flex items-center justify-center">
-                  <img src="/src/assets/logo.png" alt="Foodiee Logo" className="w-full h-full object-cover" />
+              {/* PAY ONLINE & UPI APPS */}
+              <div className={`${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-2.5`}>
+                <div className="flex justify-between items-center">
+                  <span className="font-black text-slate-400 uppercase tracking-wider text-[11px]">
+                    PAY ONLINE & UPI APPS
+                  </span>
+                  <span className="font-black text-emerald-400 text-xs sm:text-sm">
+                    ₹{totalAmount.toFixed(2)}
+                  </span>
                 </div>
-                <div>
-                  <h1 className={`text-sm font-black leading-none ${darkMode ? 'text-white' : 'text-gray-900'}`}>Foodiee Portal</h1>
-                  <p className="text-[10px] font-extrabold text-[#fc8019] mt-0.5">{address.name}</p>
-                </div>
-              </button>
 
-              <div className="flex items-center gap-2">
-                <button onClick={() => setShowNotificationModal(true)} className="relative p-2 rounded-xl bg-orange-50 dark:bg-slate-700 text-[#fc8019]" title="Offers">
-                  <Bell size={16} />
-                  {notifications.some(n => n.unread) && (
-                    <span className="absolute top-1 right-1 w-2 h-2 bg-rose-500 rounded-full animate-pulse"></span>
-                  )}
+                <button
+                  type="button"
+                  disabled={isPlacingOrder}
+                  onClick={() => handleOnlinePay('Razorpay Online')}
+                  className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white px-4 py-3.5 rounded-2xl flex items-center justify-between shadow-lg cursor-pointer transition"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <CreditCard size={17} className="text-blue-200 shrink-0" />
+                    <span className="font-black text-xs sm:text-sm">Pay with Razorpay</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="bg-white/15 px-2.5 py-1 rounded-full font-black text-xs">
+                      ₹{totalAmount.toFixed(2)}
+                    </span>
+                    <ChevronRight size={15} />
+                  </div>
                 </button>
 
                 <button
-                  onClick={() => setDarkMode(!darkMode)}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1.5 border shadow-sm transition ${darkMode ? 'bg-amber-500 text-slate-900 border-amber-400' : 'bg-slate-900 text-amber-400 border-slate-800'}`}
+                  type="button"
+                  disabled={isPlacingOrder}
+                  onClick={() => handleOnlinePay('PhonePe')}
+                  className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-white px-4 py-3 rounded-2xl flex items-center justify-between cursor-pointer transition"
                 >
-                  {darkMode ? <Sun size={14} /> : <Moon size={14} />}
-                  <span>{darkMode ? 'Day' : 'Night'}</span>
-                </button>
-
-                <button onClick={() => setActiveTab('wallet')} className="bg-orange-50 border border-orange-200 px-3 py-1.5 rounded-full text-[11px] font-black text-[#fc8019] flex items-center gap-1.5 shadow-sm">
-                  <Wallet size={13} /> ₹{walletBalance.toFixed(2)}
-                </button>
-                <button onClick={() => setIsDrawerOpen(true)} className="p-2 rounded-xl bg-gray-100 dark:bg-slate-700 text-gray-800 dark:text-gray-200">
-                  <Menu size={18} />
-                </button>
-              </div>
-            </div>
-
-            {/* Search Bar */}
-            <div className="relative">
-              <div className={`flex items-center px-3.5 py-2.5 rounded-2xl gap-2.5 border ${darkMode ? 'bg-slate-700/80 border-slate-600 text-white' : 'bg-gray-100 border-gray-200 text-gray-800'} focus-within:border-[#fc8019]`}>
-                <Search size={14} className="text-gray-400 shrink-0" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search dishes, groceries or address in Ichapuram..."
-                  className="bg-transparent text-xs w-full outline-none font-bold placeholder:text-gray-400"
-                />
-                <button onClick={() => toast.success('🎤 Voice search listening...')} className="text-gray-400 hover:text-[#fc8019]">
-                  <Mic size={15} />
-                </button>
-              </div>
-            </div>
-          </header>
-
-          {/* NOTIFICATIONS MODAL */}
-          {showNotificationModal && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-              <div className={`${darkMode ? 'bg-slate-800 text-white' : 'bg-white text-gray-900'} w-full max-w-sm p-5 rounded-3xl shadow-2xl space-y-4 text-xs`}>
-                <div className="flex justify-between items-center border-b pb-2">
-                  <span className="font-black text-sm flex items-center gap-1.5"><Bell size={15} className="text-[#fc8019]" /> Notifications</span>
-                  <button onClick={() => { setShowNotificationModal(false); setNotifications(notifications.map(n => ({ ...n, unread: false }))); }} className="font-bold text-gray-400">✕</button>
-                </div>
-
-                <div className="space-y-2 max-h-60 overflow-y-auto">
-                  {notifications.map((notif) => (
-                    <div key={notif.id} className={`p-3 rounded-2xl border ${darkMode ? 'bg-slate-700 border-slate-600' : 'bg-orange-50/50 border-orange-100'} space-y-1`}>
-                      <div className="flex justify-between font-bold text-[#fc8019]">
-                        <span>{notif.title}</span>
-                        <span className="text-[9px] text-gray-400">{notif.time}</span>
-                      </div>
-                      <p className="text-[11px] text-gray-600 dark:text-gray-300">{notif.desc}</p>
-                    </div>
-                  ))}
-                </div>
-
-                <button onClick={() => { setShowNotificationModal(false); setNotifications(notifications.map(n => ({ ...n, unread: false }))); }} className="w-full bg-[#fc8019] text-white py-2.5 rounded-xl font-black">
-                  Close
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* RIGHT SIDE DRAWER */}
-          {isDrawerOpen && (
-            <div className="absolute inset-0 z-50 flex justify-end">
-              <div className={`${darkMode ? 'bg-slate-800 text-white' : 'bg-white text-gray-900'} w-72 h-full shadow-2xl p-5 flex flex-col justify-between space-y-4 animate-fadeIn`}>
-                <div className="space-y-4">
-                  <div className="flex justify-between items-center border-b border-gray-200 dark:border-slate-700 pb-3">
-                    <div className="flex items-center gap-2.5">
-                      <img src={userPhoto} alt="Profile" className="w-10 h-10 rounded-full border border-[#fc8019] object-cover" />
-                      <div>
-                        <h3 className="text-xs font-black">{address.name}</h3>
-                        <p className="text-[10px] text-gray-400">{address.mobile}</p>
-                      </div>
-                    </div>
-                    <button onClick={() => setIsDrawerOpen(false)} className="text-xs font-bold text-gray-400">✕</button>
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-[11px] flex items-center justify-center shrink-0">
+                      Pe
+                    </span>
+                    <span className="font-extrabold text-xs sm:text-sm">PhonePe</span>
                   </div>
-
-                  <div className="space-y-1.5 text-xs font-bold">
-                    <label className="flex items-center gap-2.5 p-3 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-700 cursor-pointer">
-                      <Camera size={16} className="text-[#fc8019]" />
-                      <span>Upload photo to DB</span>
-                      <input type="file" className="hidden" accept="image/*" onChange={handlePhotoUpload} />
-                    </label>
-                    <button onClick={() => { setActiveTab('wallet'); setIsDrawerOpen(false); }} className="w-full text-left p-3 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-700 flex items-center gap-2.5">
-                      <Wallet size={16} className="text-[#fc8019]" /> My Wallet (₹{walletBalance.toFixed(2)})
-                    </button>
-                    <button onClick={() => { setActiveTab('favorites'); setIsDrawerOpen(false); }} className="w-full text-left p-3 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-700 flex items-center gap-2.5">
-                      <Heart size={16} className="text-[#fc8019]" /> Favorites
-                    </button>
-                    <button onClick={() => { setActiveTab('history'); setIsDrawerOpen(false); }} className="w-full text-left p-3 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-700 flex items-center gap-2.5">
-                      <Clock size={16} className="text-[#fc8019]" /> Order History
-                    </button>
-                    <button onClick={() => { setChatOpen(true); setIsDrawerOpen(false); }} className="w-full text-left p-3 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-700 flex items-center gap-2.5">
-                      <MessageCircle size={16} className="text-[#fc8019]" /> Live Support
-                    </button>
-                    <button onClick={() => { setActiveTab('address'); setIsDrawerOpen(false); }} className="w-full text-left p-3 rounded-xl hover:bg-gray-100 dark:hover:bg-slate-700 flex items-center gap-2.5">
-                      <MapPin size={16} className="text-[#fc8019]" /> Saved Address
-                    </button>
+                  <div className="flex items-center gap-2">
+                    <span className="bg-emerald-500/15 text-emerald-400 px-2.5 py-0.5 rounded-full font-black text-xs">
+                      ₹{totalAmount.toFixed(2)}
+                    </span>
+                    <ChevronRight size={15} className="text-slate-400" />
                   </div>
-                </div>
-
-                <button onClick={() => toast.success('✓ Session active')} className="w-full bg-slate-700 text-slate-200 p-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
-                  <ShieldCheck size={16} className="text-emerald-400" /> Secure Portal Session
                 </button>
-              </div>
-              <div className="flex-1 bg-black/40" onClick={() => setIsDrawerOpen(false)}></div>
-            </div>
-          )}
 
-          {/* RATING MODAL */}
-          {ratingModal && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-              <div className={`${darkMode ? 'bg-slate-800 text-white' : 'bg-white text-gray-900'} w-full max-w-sm p-5 rounded-3xl shadow-2xl space-y-3 text-xs`}>
-                <h3 className="font-black text-center text-sm">Rate Order</h3>
-                <div className="flex justify-center gap-2">
-                  {[1, 2, 3, 4, 5].map((s) => (
-                    <button key={s} onClick={() => setStars(s)} className={`text-2xl ${s <= stars ? 'text-amber-400' : 'text-gray-300'}`}>★</button>
-                  ))}
-                </div>
-                <textarea
-                  value={reviewText}
-                  onChange={(e) => setReviewText(e.target.value)}
-                  placeholder="Write a review..."
-                  className={`w-full border p-3 rounded-xl outline-none text-xs ${darkMode ? 'bg-slate-700 border-slate-600 text-white' : 'bg-gray-50 border-gray-200'}`}
-                />
-                <div className="flex gap-2">
-                  <button onClick={() => setRatingModal(null)} className="flex-1 bg-gray-200 dark:bg-slate-700 py-2.5 rounded-xl font-bold">Cancel</button>
-                  <button onClick={() => submitRating(ratingModal)} className="flex-1 bg-[#fc8019] text-white py-2.5 rounded-xl font-bold">Submit</button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* LIVE SUPPORT CHAT */}
-          {chatOpen && (
-            <div className="absolute inset-x-4 sm:right-6 sm:left-auto sm:w-96 bottom-16 z-50 p-2 animate-fadeIn">
-              <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} border rounded-3xl shadow-2xl p-4 space-y-3 text-xs`}>
-                <div className="flex justify-between items-center border-b pb-2">
-                  <span className="font-black text-sm flex items-center gap-1.5"><MessageCircle size={15} className="text-[#fc8019]" /> Support Chat</span>
-                  <button onClick={() => setChatOpen(false)} className="font-bold text-gray-400">✕</button>
-                </div>
-                <div className="h-44 overflow-y-auto space-y-2 p-1 text-xs">
-                  {chatMessages.map((msg, i) => (
-                    <div key={i} className={`p-2.5 rounded-2xl max-w-[80%] ${msg.sender === 'user' ? 'bg-[#fc8019] text-white ml-auto' : 'bg-gray-100 dark:bg-slate-700'}`}>
-                      {msg.text}
-                    </div>
-                  ))}
-                </div>
-                <form onSubmit={sendChatMessage} className="flex gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={inputMsg}
-                    onChange={(e) => setInputMsg(e.target.value)}
-                    placeholder="Type query..."
-                    className={`flex-1 border p-2.5 rounded-2xl outline-none text-xs ${darkMode ? 'bg-slate-700 border-slate-600 text-white' : 'bg-gray-50 border-gray-200'}`}
-                  />
-                  <button type="submit" className="bg-[#fc8019] text-white px-4 rounded-2xl font-bold">Send</button>
-                </form>
-              </div>
-            </div>
-          )}
-
-          {/* --- ADD MONEY MODAL --- */}
-          {isAddMoneyModalOpen && (
-            <div className="absolute inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center z-50 p-4">
-              <div className="bg-slate-900 border border-amber-500/50 w-full max-w-sm rounded-3xl p-6 text-white space-y-4 shadow-2xl overflow-y-auto max-h-[90vh]">
-                <div className="flex justify-between items-center">
-                  <h3 className="text-sm font-black text-amber-400">Add Money to Wallet</h3>
-                  <button onClick={() => setIsAddMoneyModalOpen(false)} className="text-slate-400"><XCircle size={20} /></button>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Enter Custom Amount (₹)</label>
-                  <input 
-                    type="number" 
-                    value={addAmountInput} 
-                    onChange={(e) => setAddAmountInput(e.target.value)} 
-                    placeholder="Enter amount (e.g. 100)" 
-                    className="w-full bg-slate-800 border border-slate-700 p-3 rounded-xl text-sm font-black text-white outline-none" 
-                  />
-                </div>
-
-                <button 
-                  onClick={handleRazorpayPayment} 
-                  className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white py-3.5 rounded-2xl font-black text-xs shadow-lg flex items-center justify-center gap-2"
+                <button
+                  type="button"
+                  disabled={isPlacingOrder}
+                  onClick={() => handleOnlinePay('Google Pay / GPay')}
+                  className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-white px-4 py-3 rounded-2xl flex items-center justify-between cursor-pointer transition"
                 >
-                  <span>💳 Pay Securely with Razorpay</span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-6 h-6 rounded-lg bg-white text-slate-900 font-black text-xs flex items-center justify-center shrink-0">
+                      G
+                    </span>
+                    <span className="font-extrabold text-xs sm:text-sm">Google Pay / GPay</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="bg-emerald-500/15 text-emerald-400 px-2.5 py-0.5 rounded-full font-black text-xs">
+                      ₹{totalAmount.toFixed(2)}
+                    </span>
+                    <ChevronRight size={15} className="text-slate-400" />
+                  </div>
                 </button>
 
-                <div className="space-y-2 pt-1 border-t border-slate-800">
-                  <p className="text-[10px] text-slate-400 uppercase font-bold">Or Pay Directly via Apps</p>
-                  <button onClick={() => handleUpiPayment('PhonePe', 'phonepe')} className="w-full bg-purple-600 hover:bg-purple-500 text-white py-2.5 rounded-xl font-black text-xs shadow flex items-center justify-center gap-2">💜 Pay with PhonePe</button>
-                  <button onClick={() => handleUpiPayment('Google Pay', 'gpay')} className="w-full bg-blue-600 hover:bg-blue-500 text-white py-2.5 rounded-xl font-black text-xs shadow flex items-center justify-center gap-2">💙 Pay with Google Pay (GPay)</button>
-                  <button onClick={() => handleUpiPayment('Paytm', 'paytm')} className="w-full bg-cyan-600 hover:bg-cyan-500 text-white py-2.5 rounded-xl font-black text-xs shadow flex items-center justify-center gap-2">🤍 Pay with Paytm</button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* MAIN SCROLLABLE CONTENT (Optimized grid for Laptop/Tablet) */}
-          <main className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 pb-24">
-
-            {successReceipt && (
-              <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-2xl text-xs space-y-0.5 text-gray-900 shadow">
-                <p className="font-bold text-emerald-800 flex items-center gap-1"><CheckCircle2 size={14} /> Order Placed Successfully!</p>
-                <p className="text-[11px]">ID: {successReceipt.id}</p>
-              </div>
-            )}
-
-            {/* --- ZOMATO / SWIGGY STYLE LIVE DELIVERY TRACKING VIEW --- */}
-            {activeTrackingOrder ? (
-              <div className="space-y-3 pb-6 animate-fadeIn max-w-2xl mx-auto">
-                <button onClick={() => setActiveTrackingOrder(null)} className="text-xs font-bold text-gray-400 flex items-center gap-1 hover:text-white transition">
-                  <ArrowLeft size={14} /> Back to Dashboard
-                </button>
-
-                <div className="bg-slate-900 border border-slate-800 text-white rounded-[32px] overflow-hidden shadow-2xl space-y-4">
-                  <div className="p-5 pb-2 flex justify-between items-center border-b border-slate-800">
-                    <div>
-                      <span className="bg-[#fc8019]/20 text-[#fc8019] text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider">Live Tracking</span>
-                      <h3 className="text-base font-black mt-1 text-white">Order from {activeTrackingOrder.shopName || activeTrackingOrder.shop}</h3>
-                      <p className="text-xs text-slate-400">Order ID: {activeTrackingOrder.orderId || activeTrackingOrder.id}</p>
-                    </div>
-                  </div>
-
-                  <div className="w-full h-64 relative border-y border-slate-800">
-                    <iframe 
-                      title="Zomato Style Live Route Tracking" 
-                      width="100%" 
-                      height="100%" 
-                      style={{ border: 0 }} 
-                      loading="lazy" 
-                      src={`https://maps.google.com/maps?q=${riderLocation.lat},${riderLocation.lng}&z=16&output=embed`}
-                    ></iframe>
-                    
-                    <div className="absolute top-4 right-4 bg-emerald-600 text-white px-4 py-3 rounded-2xl shadow-2xl text-center border border-emerald-400/40 backdrop-blur-md animate-pulse">
-                      <p className="text-xl font-black leading-none">12</p>
-                      <p className="text-[9px] font-bold uppercase tracking-wider opacity-90 mt-0.5">Mins</p>
-                    </div>
-
-                    <div className="absolute top-4 left-4 bg-slate-950/90 backdrop-blur-md border border-amber-500/30 px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2.5">
-                      <span className="text-lg animate-bounce">🛵</span>
-                      <div>
-                        <p className="text-xs font-black text-white">Rider is on the way</p>
-                        <p className="text-[10px] text-emerald-400 font-bold">{activeTrackingOrder.status || 'Out for delivery 🛵'}</p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="px-5 space-y-3 pb-4">
-                    <div className="bg-slate-950/80 p-4 rounded-2xl border border-slate-800 space-y-1">
-                      <h4 className="text-xs font-black text-white uppercase tracking-wider">Current Status</h4>
-                      <p className="text-xs text-emerald-400 font-bold">{activeTrackingOrder.status || 'Out for delivery 🛵'}</p>
-                    </div>
-
-                    {((activeTrackingOrder.status || '').toLowerCase().includes('out for delivery') || activeTrackingOrder.deliveryOtp || activeTrackingOrder.delivery_otp) && (
-                      <div className="bg-amber-500/20 border-2 border-amber-500 px-4 py-3 rounded-2xl text-center">
-                        <p className="text-[11px] text-amber-300 font-black uppercase tracking-wider">Delivery OTP for Partner</p>
-                        <h3 className="text-2xl font-black text-amber-400 tracking-[0.2em] mt-0.5">
-                          {activeTrackingOrder.deliveryOtp || activeTrackingOrder.delivery_otp || '----'}
-                        </h3>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ) : isPaymentScreen ? (
-              <div className="space-y-4 max-w-2xl mx-auto">
-                <button onClick={() => setIsPaymentScreen(false)} className="text-xs font-bold text-gray-400 flex items-center gap-1">
-                  <ArrowLeft size={14} /> Back to Cart/Menu
-                </button>
-
-                <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-4 rounded-3xl border shadow-sm space-y-3`}>
-                  <div className="flex justify-between items-center">
-                    <span className="text-xs font-extrabold text-gray-400 uppercase flex items-center gap-1.5"><MapPin size={14} className="text-[#fc8019]" /> Delivery Address (GPS Synced)</span>
-                    <button onClick={() => { setIsEditingAddress(!isEditingAddress); setEditableAddress(address); }} className="text-xs text-[#fc8019] font-black underline cursor-pointer">
-                      {isEditingAddress ? 'Close' : 'Edit / GPS 📍'}
+                {/* UPI / UPI ID Box */}
+                <div className="bg-slate-950/70 border border-slate-800 p-3.5 rounded-2xl space-y-2.5 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-black text-amber-400 uppercase text-[11px]">
+                      UPI / UPI ID
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleOnlinePay('UPI QR / Apps')}
+                      className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1 cursor-pointer"
+                    >
+                      <QrCode size={13} /> Open UPI QR / Apps
                     </button>
                   </div>
 
-                  {!isEditingAddress ? (
-                    <div className="space-y-1">
-                      <p className="text-xs font-bold">{address.name} ({address.mobile})</p>
-                      <p className="text-xs text-gray-400">
-                        {address.houseNo ? `${address.houseNo}, ` : ''}{address.street}, {address.landmark ? `Near ${address.landmark}, ` : ''}{address.district}, {address.state} - {address.pincode}
-                      </p>
-                    </div>
-                  ) : (
-                    <form onSubmit={handleSaveEditedAddress} className="space-y-2.5 pt-2 border-t border-slate-700 text-xs">
-                      <div>
-                        <button type="button" onClick={detectLiveGpsLocation} className="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow cursor-pointer">
-                          <Navigation size={14} /> Detect Live GPS Coordinates
-                        </button>
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-slate-400 font-bold uppercase">Flat/House No</label>
-                        <input type="text" value={editableAddress.houseNo || ''} onChange={(e) => setEditableAddress({...editableAddress, houseNo: e.target.value})} className="w-full bg-slate-900 border border-slate-700 p-2.5 rounded-xl text-xs font-bold text-white outline-none mt-0.5" />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-slate-400 font-bold uppercase">Apartment / Area</label>
-                        <input type="text" value={editableAddress.street} onChange={(e) => setEditableAddress({...editableAddress, street: e.target.value})} className="w-full bg-slate-900 border border-slate-700 p-2.5 rounded-xl text-xs font-bold text-white outline-none mt-0.5" required />
-                      </div>
-                      <div className="flex gap-2 pt-1">
-                        <div className="flex-1">
-                          <label className="text-[10px] text-slate-400 font-bold uppercase">District</label>
-                          <input type="text" value={editableAddress.district} onChange={(e) => setEditableAddress({...editableAddress, district: e.target.value})} className="w-full bg-slate-900 border border-slate-700 p-2.5 rounded-xl text-xs font-bold text-white outline-none mt-0.5" required />
-                        </div>
-                        <div className="w-28">
-                          <label className="text-[10px] text-slate-400 font-bold uppercase">Pincode</label>
-                          <input type="text" value={editableAddress.pincode} onChange={(e) => setEditableAddress({...editableAddress, pincode: e.target.value})} className="w-full bg-slate-900 border border-slate-700 p-2.5 rounded-xl text-xs font-bold text-white outline-none mt-0.5" required />
-                        </div>
-                      </div>
-                      <button type="submit" className="w-full bg-[#fc8019] text-slate-950 py-2.5 rounded-xl font-black text-xs shadow cursor-pointer mt-2">Save Address</button>
-                    </form>
-                  )}
-                </div>
-
-                <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-4 rounded-3xl border shadow-sm space-y-3 text-xs`}>
-                  <span className="font-extrabold text-gray-400 uppercase">Payment Method</span>
-                  {[
-                    { name: `Wallet (₹${walletBalance.toFixed(2)})`, icon: '💰' },
-                    { name: 'Razorpay Online', icon: '⚡' },
-                    { name: 'COD', icon: '💵' }
-                  ].map((method, idx) => (
-                    <button key={idx} onClick={() => handlePayment(method.name)} className={`w-full border p-3.5 rounded-2xl text-xs font-bold flex justify-between items-center ${darkMode ? 'bg-slate-700 border-slate-600 hover:border-[#fc8019]' : 'bg-gray-50 border-gray-200'}`}>
-                      <span>{method.icon} {method.name}</span>
-                      <ChevronRight size={15} />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={upiIdInput}
+                      onChange={(e) => setUpiIdInput(e.target.value)}
+                      placeholder="Enter UPI ID (e.g. name@ybl)"
+                      className="flex-1 bg-slate-900 border border-slate-700 px-3 py-2.5 rounded-xl outline-none text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={isPlacingOrder}
+                      onClick={handleUpiIdPay}
+                      className="bg-[#fc8019] hover:bg-amber-400 text-slate-950 px-4 py-2.5 rounded-xl font-black text-xs shrink-0 cursor-pointer"
+                    >
+                      Pay ₹{Math.round(totalAmount)}
                     </button>
-                  ))}
+                  </div>
                 </div>
               </div>
-            ) : (
-              <>
-                {/* FAVORITES */}
-                {activeTab === 'favorites' && (
-                  <div className="space-y-3 text-xs max-w-2xl mx-auto">
-                    <h3 className="font-black text-gray-400 uppercase">Favorite Shops</h3>
-                    {favorites.length === 0 ? (
-                      <div className="text-center py-12 space-y-2">
-                        <Heart size={36} className="mx-auto text-gray-400" />
-                        <p className="text-gray-400 font-bold">No favorites added yet.</p>
-                      </div>
-                    ) : (
-                      favorites.map(shop => (
-                        <div key={shop.id} onClick={() => { setSelectedCategory('Food'); setSelectedShop(shop); }} className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-4 rounded-2xl border shadow-sm flex justify-between items-center cursor-pointer`}>
-                          <div>
-                            <h4 className="text-sm font-black text-[#fc8019]">{shop.name}</h4>
-                            <p className="text-xs text-gray-400">{shop.category}</p>
-                          </div>
-                          <ChevronRight size={16} />
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
 
-                {/* SAVED ADDRESSES */}
-                {activeTab === 'address' && (
-                  <div className="space-y-4 text-xs animate-fadeIn max-w-2xl mx-auto">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-black text-gray-400 uppercase tracking-wider text-xs">Your Saved Addresses</h3>
-                      
-                    </div>
-
-                    <div className="space-y-3">
-                      {savedAddresses.map((addr) => (
-                        <div key={addr.id} className="bg-gradient-to-br from-slate-900 via-slate-850 to-slate-900 border border-slate-700/80 p-5 rounded-3xl shadow-xl flex justify-between items-start relative overflow-hidden group hover:border-[#fc8019] transition-all">
-                          <div className="space-y-1.5 relative z-10">
-                            <span className="bg-[#fc8019]/20 text-[#fc8019] text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider">{addr.type}</span>
-                            <p className="font-black text-white mt-1 text-xs">{addr.name} • <span className="text-slate-400 font-medium">{addr.mobile}</span></p>
-                            <p className="text-xs text-slate-300 leading-relaxed">
-                              {addr.houseNo ? `${addr.houseNo}, ` : ''}{addr.street}, {addr.landmark ? `Near ${addr.landmark}, ` : ''}{addr.district}, {addr.state} - {addr.pincode}
-                            </p>
-                          </div>
-                          <button onClick={() => { setAddress(addr); toast.success(`✓ Active delivery address set to ${addr.type}`); }} className="bg-slate-800 hover:bg-[#fc8019] text-white hover:text-slate-950 px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer shadow-md relative z-10">Select</button>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="bg-gradient-to-b from-slate-900 via-slate-900 to-slate-950 border border-amber-500/40 p-6 rounded-[32px] space-y-4 shadow-2xl relative overflow-hidden mt-6">
-                      <div className="flex justify-between items-center relative z-10 border-b border-slate-800 pb-3">
-                        <h4 className="font-black text-amber-400 uppercase text-xs flex items-center gap-2">
-                          <span>📍</span> Add Complete Address with GPS
-                        </h4>
-                        <button type="button" onClick={detectGpsForNewAddress} className="bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 text-white px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-lg cursor-pointer">
-                          <Navigation size={13} /> Detect GPS 📌
-                        </button>
-                      </div>
-
-                      <div className="space-y-3 relative z-10">
-                        <div>
-                          <label className="block text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-1">Name</label>
-                          <input type="text" value={newAddressInput.name} onChange={(e) => setNewAddressInput({...newAddressInput, name: e.target.value})} placeholder="Full Name" className="w-full bg-slate-800/90 border border-slate-700/80 p-3 rounded-2xl text-xs font-bold text-white outline-none focus:border-[#fc8019]" required />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-1">Apartment / Area</label>
-                          <input type="text" value={newAddressInput.street} onChange={(e) => setNewAddressInput({...newAddressInput, street: e.target.value})} placeholder="Area/Street" className="w-full bg-slate-800/90 border border-slate-700/80 p-3 rounded-2xl text-xs font-bold text-white outline-none focus:border-[#fc8019]" required />
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-1">District</label>
-                            <input type="text" value={newAddressInput.district} onChange={(e) => setNewAddressInput({...newAddressInput, district: e.target.value})} placeholder="District" className="w-full bg-slate-800/90 border border-slate-700/80 p-3 rounded-2xl text-xs font-bold text-white outline-none focus:border-[#fc8019]" required />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] font-extrabold text-slate-400 uppercase tracking-wider mb-1">Pincode</label>
-                            <input type="text" value={newAddressInput.pincode} onChange={(e) => setNewAddressInput({...newAddressInput, pincode: e.target.value})} placeholder="Pincode" className="w-full bg-slate-800/90 border border-slate-700/80 p-3 rounded-2xl text-xs font-bold text-white outline-none focus:border-[#fc8019]" required />
-                          </div>
-                        </div>
-                      </div>
-
-                      <button onClick={handleAddNewAddress} className="w-full bg-gradient-to-r from-[#fc8019] via-amber-500 to-yellow-500 text-slate-950 py-3.5 rounded-2xl font-black text-xs shadow-xl mt-2 cursor-pointer transition">
-                        Save Complete Address 📍
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* HOME (Laptop/Tablet optimized grid layout) */}
-                {activeTab === 'home' && !selectedCategory && (
-                  <div className="space-y-6 max-w-4xl mx-auto pb-6">
-                    
-                    {/* PROMO BANNER */}
-                    <div className="relative overflow-hidden bg-gradient-to-br from-rose-500 via-orange-500 to-amber-600 p-6 sm:p-8 rounded-3xl text-white shadow-xl">
-                      <div className="flex justify-between items-center relative z-10">
-                        <div className="space-y-2">
-                          <span className="bg-white/20 text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider">Special Offer</span>
-                          <p className="font-black text-xl sm:text-2xl tracking-tight">🎉 Ichapuram Food Fest & Delivery</p>
-                          <p className="text-xs sm:text-sm opacity-90 font-medium">20% OFF on local tiffins, groceries & fast print services!</p>
-                        </div>
-                        <div className="w-16 h-16 rounded-3xl bg-white/25 backdrop-blur-md flex items-center justify-center text-3xl shadow-inner border border-white/30 hidden sm:flex">🍕</div>
-                      </div>
-                    </div>
-
-                    {/* 3D CATEGORIES GRID */}
-                    <div>
-                      <div className="flex items-center justify-between mb-4">
-                        <h3 className="text-xs font-black uppercase tracking-wider text-gray-400">Explore Categories</h3>
-                        <span className="text-xs text-[#fc8019] font-bold">Ichapuram Specials</span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        {[
-                          { name: 'Food', icon: '🍲', desc: 'Restaurants & Tiffins', bg: 'bg-gradient-to-br from-amber-500/25 via-amber-600/10 to-yellow-500/5', border: 'border-amber-500/40 hover:border-amber-500' },
-                          { name: 'Grocery', icon: '🛒', desc: 'Daily Essentials & Mart', bg: 'bg-gradient-to-br from-emerald-500/25 via-teal-600/10 to-green-500/5', border: 'border-emerald-500/40 hover:border-emerald-500' },
-                          { name: 'Print', icon: '🖨️', desc: 'Document Print Service', bg: 'bg-gradient-to-br from-blue-500/25 via-indigo-600/10 to-cyan-500/5', border: 'border-blue-500/40 hover:border-blue-500' }
-                        ].map(cat => (
-                          <button key={cat.name} onClick={() => setSelectedCategory(cat.name)} className={`relative group overflow-hidden ${cat.bg} border ${cat.border} p-6 rounded-3xl flex flex-col items-center text-center cursor-pointer transition-all duration-300 shadow-lg`}>
-                            <div className="w-14 h-14 rounded-2xl bg-white dark:bg-slate-800 shadow-md flex items-center justify-center text-3xl mb-3 group-hover:scale-110 transition-transform">{cat.icon}</div>
-                            <span className="text-sm font-black tracking-tight text-gray-900 dark:text-white group-hover:text-[#fc8019] transition-colors">{cat.name}</span>
-                            <p className="text-[11px] text-slate-400 mt-1">{cat.desc}</p>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* RECENT ORDER WIDGET */}
-                    {backendOrders.length > 0 && (() => {
-                      const latestOrder = backendOrders[0];
-                      return (
-                        <div className="space-y-2 pt-2">
-                          <div className="flex items-center justify-between">
-                            <h3 className="text-xs font-black uppercase tracking-wider text-gray-400">Recent Order Status</h3>
-                            <span className="text-xs text-amber-400 font-bold animate-pulse">Tap to track 🛵</span>
-                          </div>
-
-                          <div 
-                            onClick={() => setActiveTrackingOrder(latestOrder)}
-                            className="bg-gradient-to-br from-slate-900 via-slate-850 to-slate-900 border border-amber-500/40 p-4 sm:p-5 rounded-3xl shadow-xl cursor-pointer hover:border-amber-500 transition-all"
-                          >
-                            <div className="flex justify-between items-center">
-                              <div className="space-y-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="bg-amber-500/20 text-amber-400 text-[10px] font-black px-2.5 py-0.5 rounded-md uppercase">
-                                    {latestOrder.status || 'Pending Approval'}
-                                  </span>
-                                  <span className="text-xs text-slate-400 font-bold">{latestOrder.orderId || `#ORD-${latestOrder.id}`}</span>
-                                </div>
-                                <h4 className="text-sm font-black text-white">{latestOrder.shopName || latestOrder.shop}</h4>
-                                <p className="text-xs text-slate-400">{latestOrder.items}</p>
-                              </div>
-
-                              <div className="text-right space-y-1">
-                                <span className="text-sm font-black text-[#fc8019]">₹{latestOrder.totalAmount || latestOrder.total}</span>
-                                <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
-                                  <ChevronRight size={18} />
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                  </div>
-                )}
-
-                {/* STORES */}
-                {(selectedCategory === 'Food' || selectedCategory === 'Grocery') && !selectedShop && (
-                  <div className="space-y-4 max-w-4xl mx-auto">
-                    <button onClick={() => setSelectedCategory(null)} className="text-xs font-bold text-gray-400 flex items-center gap-1 hover:text-white"><ArrowLeft size={14} /> Back to Categories</button>
-                    <h3 className="text-xs font-black text-gray-400 uppercase">Available {selectedCategory} Stores in Ichapuram</h3>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {dynamicShops.length === 0 ? (
-                        <p className="text-xs text-gray-400 text-center py-10 col-span-2">No {selectedCategory.toLowerCase()} shops added by owner yet.</p>
-                      ) : (
-                        dynamicShops.map(shop => (
-                          <div key={shop.id} onClick={() => setSelectedShop(shop)} className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-4 rounded-3xl border shadow-md flex items-center gap-4 cursor-pointer hover:border-[#fc8019] transition`}>
-                            <img src={shop.imageUrl} alt={shop.name} className="w-20 h-20 rounded-2xl object-cover shrink-0" />
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center justify-between">
-                                <h4 className="text-sm font-black text-[#fc8019] truncate">{shop.name}</h4>
-                                <button onClick={(e) => { e.stopPropagation(); toggleFavorite(shop); }} className="text-sm">{favorites.some(f => f.id === shop.id) ? '❤️' : '🤍'}</button>
-                              </div>
-                              <p className="text-xs text-gray-400 mt-0.5">{shop.rating} • {shop.time}</p>
-                              <p className="text-[11px] text-slate-500 truncate mt-1">{shop.address}</p>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* SHOP MENU */}
-                {(selectedCategory === 'Food' || selectedCategory === 'Grocery') && selectedShop && (
-                  <div className="space-y-4 animate-fadeIn max-w-4xl mx-auto pb-16">
-                    <button onClick={() => setSelectedShop(null)} className="text-xs font-bold text-slate-400 flex items-center gap-1 hover:text-white transition">
-                      <ArrowLeft size={14} /> Back to Shops
-                    </button>
-
-                    <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-500 text-slate-950 p-6 rounded-3xl shadow-xl space-y-1.5 relative overflow-hidden">
-                      <h3 className="text-lg font-black tracking-tight">{selectedShop.name}</h3>
-                      <p className="text-xs font-bold opacity-90">{selectedShop.address} • {selectedShop.rating}</p>
-                    </div>
-
-                    {Object.keys(selectedShop.categories).length === 0 ? (
-                      <div className="text-center py-16 space-y-2">
-                        <span className="text-3xl">🍽️</span>
-                        <p className="text-xs text-slate-400 font-bold">No menu items available in this shop yet.</p>
-                      </div>
-                    ) : (
-                      Object.entries(selectedShop.categories).map(([categoryName, itemsList]) => (
-                        <div key={categoryName} className="space-y-3">
-                          <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
-                            <span className="w-2.5 h-2.5 rounded-full bg-[#fc8019]"></span>
-                            <h4 className="text-xs font-black text-amber-400 uppercase tracking-wider">{categoryName} ({itemsList.length})</h4>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            {itemsList.map((item, index) => {
-                              const itemName = item.itemName || item.name || 'Item';
-                              const itemPrice = item.price || 0;
-                              const itemId = item.id || index;
-                              const itemImage = item.imageUrl && item.imageUrl.trim() !== '' ? item.imageUrl : 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c';
-                              const cartItem = cart.find(c => c.id === itemId);
-
-                              return (
-                                <div key={itemId} className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between gap-4 shadow-md hover:border-amber-500/50 transition">
-                                  <img src={itemImage} alt={itemName} className="w-16 h-16 rounded-xl object-cover shrink-0" />
-                                  <div className="flex-1 min-w-0 space-y-1">
-                                    <p className="font-black text-xs text-white truncate">{itemName}</p>
-                                    <p className="text-[#fc8019] font-black text-xs">₹{itemPrice}</p>
-                                    <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded-md font-bold">Fresh</span>
-                                  </div>
-
-                                  {cartItem ? (
-                                    <div className="flex items-center bg-gradient-to-r from-[#fc8019] to-amber-500 text-slate-950 rounded-xl px-3 py-1.5 gap-2 font-black shrink-0 text-xs shadow">
-                                      <button onClick={() => setCart(cart.map(c => c.id === itemId ? {...c, qty: c.qty - 1} : c).filter(c => c.qty > 0))}><Minus size={13}/></button>
-                                      <span>{cartItem.qty}</span>
-                                      <button onClick={() => setCart(cart.map(c => c.id === itemId ? {...c, qty: c.qty + 1} : c))}><Plus size={13}/></button>
-                                    </div>
-                                  ) : (
-                                    <button onClick={() => setCart([...cart, { id: itemId, name: itemName, price: itemPrice, qty: 1 }])} className="bg-slate-800 hover:bg-[#fc8019] text-[#fc8019] hover:text-slate-950 border border-slate-700 px-4 py-2 rounded-xl font-black text-xs shrink-0 transition shadow">
-                                      ADD +
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-
-                {/* PRINT */}
-                {selectedCategory === 'Print' && (
-                  <div className="space-y-4 max-w-xl mx-auto text-xs">
-                    <button onClick={() => setSelectedCategory(null)} className="text-xs font-bold text-gray-400 flex items-center gap-1"><ArrowLeft size={14} /> Back</button>
-                    <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-6 rounded-3xl border space-y-4 shadow-lg`}>
-                      <h3 className="font-black text-sm flex items-center gap-2 text-[#fc8019]">🖨️ Document Print Service</h3>
-                      <label className="block bg-slate-900 text-white text-center py-4 rounded-2xl cursor-pointer font-bold border border-slate-700">
-                        <span>📁 Choose Document File</span>
-                        <input type="file" className="hidden" accept=".pdf,.doc,.docx" onChange={(e) => { if (e.target.files[0]) { setPrintDetails({...printDetails, fileName: e.target.files[0].name}); toast.success('✓ Uploaded!'); } }} />
-                      </label>
-                      {printDetails.fileName && <p className="text-xs text-emerald-400 font-bold">File: {printDetails.fileName}</p>}
-                      <button onClick={() => { if(!printDetails.fileName) { toast.error('Upload doc'); return; } setIsPaymentScreen(true); }} className="w-full bg-[#fc8019] text-slate-950 py-3.5 rounded-2xl font-black text-xs shadow-lg">Proceed to Print Payment</button>
-                    </div>
-                  </div>
-                )}
-
-                {/* WALLET */}
-                {activeTab === 'wallet' && (
-                  <div className="space-y-4 max-w-xl mx-auto text-xs">
-                    <div className="bg-gradient-to-r from-amber-500 to-orange-500 p-6 rounded-3xl text-white shadow-xl space-y-3">
-                      <p className="text-xs uppercase font-bold tracking-wider opacity-90">Wallet Balance (Real-Time)</p>
-                      <h2 className="text-3xl font-black">₹{walletBalance.toFixed(2)}</h2>
-                      <button onClick={() => setIsAddMoneyModalOpen(true)} className="w-full bg-slate-900 hover:bg-slate-950 text-white py-3.5 rounded-2xl font-black text-xs shadow-md mt-2 flex items-center justify-center gap-2 cursor-pointer">+ Add Money 💳</button>
-                    </div>
-
-                    <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-5 rounded-3xl border space-y-3 shadow-sm`}>
-                      <h3 className="font-black text-xs text-[#fc8019] uppercase tracking-wider">Recent Transactions</h3>
-                      {paymentHistory.map((pay, i) => (
-                        <div key={i} className="flex justify-between items-center text-xs border-b border-slate-700/50 pb-2.5">
-                          <div><p className="font-bold">{pay.method}</p><p className="text-[10px] text-gray-400">{pay.date}</p></div>
-                          <div className="text-right">
-                            <p className={`font-black ${pay.type === 'CREDIT' ? 'text-emerald-400' : 'text-rose-400'}`}>{pay.type === 'CREDIT' ? `+₹${pay.amount}` : `-₹${pay.amount}`}</p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* ORDER HISTORY */}
-                {activeTab === 'history' && (
-                  <div className="space-y-4 max-w-2xl mx-auto text-xs">
-                    <div className="flex justify-between items-center">
-                      <h3 className="font-black text-gray-400 uppercase">My Orders & Live Status</h3>
-                      <button onClick={() => { if (phone) { fetch(`${API_BASE_URL}/api/orders/customer/${phone}`).then(res => res.json()).then(data => setBackendOrders(data)); toast.success('Refreshed!'); } }} className="text-xs bg-slate-800 text-amber-400 px-3 py-1.5 rounded-xl border border-slate-700">Refresh 🔄</button>
-                    </div>
-
-                    {backendOrders.length === 0 ? (
-                      <div className="text-center py-16 text-xs text-gray-400">📦 No active or past orders found.</div>
-                    ) : (
-                      backendOrders.map((ord, i) => (
-                        <div key={i} className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-5 rounded-3xl border space-y-3 shadow-md`}>
-                          <div className="flex justify-between items-center font-black">
-                            <span className="text-amber-400">{ord.orderId || `#ORD-${ord.id}`}</span>
-                            <span className="text-[#fc8019] text-sm">₹{ord.totalAmount || ord.total}</span>
-                          </div>
-                          <p className="text-slate-300"><b>Shop:</b> {ord.shopName || ord.shop}</p>
-                          <p className="text-slate-400"><b>Items:</b> {ord.items}</p>
-                          <div className="flex justify-between items-center pt-2 border-t border-slate-700/60">
-                            <span className="font-black text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-xl">{ord.status}</span>
-                            <button onClick={() => setActiveTrackingOrder(ord)} className="bg-[#fc8019] text-slate-950 px-4 py-2 rounded-xl font-black">
-                              Track 🛵
-                            </button>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-
-                {/* PROFILE */}
-                {activeTab === 'profile' && (
-                  <div className="space-y-4 max-w-md mx-auto text-xs animate-fadeIn">
-                    <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-gray-200'} p-6 rounded-3xl border text-center space-y-3 relative shadow-xl`}>
-                      <button 
-                        onClick={() => {
-                          setEditProfileName(address.name || '');
-                          setIsEditProfileModalOpen(true);
-                        }} 
-                        className="absolute top-4 right-4 bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 border border-amber-500/40 px-3.5 py-1.5 rounded-xl font-black text-xs transition cursor-pointer"
-                      >
-                        ✏️ Edit Profile
-                      </button>
-
-                      <img src={userPhoto} alt="Profile" className="w-20 h-20 rounded-2xl mx-auto border-2 border-[#fc8019] object-cover shadow-lg" />
-                      <h3 className="font-black text-base text-white">{address.name}</h3>
-                      <p className="text-slate-400">{address.mobile}</p>
-                      <p className="text-xs text-slate-400"><b>{address.type || 'Active'}:</b> {address.street}, {address.district}</p>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-
-          </main>
-
-          {/* FLOATING PROCEED TO PAY BAR */}
-          {!isPaymentScreen && !activeTrackingOrder && selectedCategory !== 'Print' && cart.length > 0 && (
-            <div className="absolute bottom-16 sm:bottom-4 inset-x-4 sm:inset-x-8 p-4 bg-slate-900/95 backdrop-blur-xl border border-slate-700 z-40 shadow-2xl rounded-3xl flex justify-between items-center">
-              <div>
-                <p className="text-[10px] text-slate-400 font-extrabold uppercase">{cart.reduce((a, b) => a + b.qty, 0)} Items Added</p>
-                <p className="text-sm font-black text-[#fc8019]">₹{subtotal + deliveryFee}</p>
-              </div>
-              <button onClick={() => setIsPaymentScreen(true)} className="bg-gradient-to-r from-[#fc8019] to-amber-500 text-slate-950 px-6 py-3 rounded-2xl text-xs font-black flex items-center gap-2 shadow-lg">
-                <span>Proceed to Pay</span> <ChevronRight size={16} />
+              {/* Cash on Delivery (COD) */}
+              <button
+                type="button"
+                disabled={isPlacingOrder}
+                onClick={() => processOrderCompletion('Cash on Delivery (COD)')}
+                className={`w-full ${darkMode ? 'bg-slate-900/95 hover:bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border px-4 py-3.5 rounded-3xl flex items-center justify-between cursor-pointer transition`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Banknote size={18} className="text-emerald-400 shrink-0" />
+                  <span className="font-black text-white text-xs sm:text-sm">Cash on Delivery (COD)</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-amber-400 font-black text-xs">Pay at Doorstep</span>
+                  <span className="text-slate-400 text-xs">⌄</span>
+                </div>
               </button>
             </div>
-          )}
+          </div>
+        ) : activeTab === 'home' && !selectedCategory ? (
+          <div className="space-y-5">
+            {/* Top Auto-Scrolling Image Slides */}
+            <div className="relative w-full h-48 sm:h-60 rounded-3xl overflow-hidden shadow-xl border border-amber-500/30 bg-slate-900">
+              {TOP_HERO_SLIDES.map((slide, idx) => {
+                const isCurrent = idx === activeSlideIdx;
+                return (
+                  <div
+                    key={slide.id}
+                    onClick={slide.action}
+                    className={`absolute inset-0 transition-opacity duration-700 cursor-pointer ${
+                      isCurrent ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
+                    }`}
+                  >
+                    <img
+                      src={slide.img || FALLBACK_FOOD_IMG}
+                      alt={slide.title}
+                      loading="lazy"
+                      onError={(e) => {
+                        if (e.currentTarget.src !== FALLBACK_FOOD_IMG) {
+                          e.currentTarget.src = FALLBACK_FOOD_IMG;
+                        }
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/60 to-transparent flex flex-col justify-between p-4 sm:p-6">
+                      <span className="bg-[#fc8019] text-slate-950 text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase w-fit">
+                        {slide.badge}
+                      </span>
 
-          {/* TABLET / LAPTOP COMPATIBLE BOTTOM NAVIGATION BAR */}
-          <nav className={`absolute bottom-0 inset-x-0 h-16 ${darkMode ? 'bg-slate-800/95 border-slate-700 text-slate-400' : 'bg-white/95 border-gray-200 text-gray-500'} backdrop-blur-md border-t flex justify-around items-center px-4 z-50 text-xs font-bold`}>
-            <button onClick={() => { setActiveTab('home'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex items-center gap-2 transition ${activeTab === 'home' ? 'text-[#fc8019] scale-105' : 'hover:text-white'}`}>
-              <ShoppingBag size={18} /><span>Home</span>
-            </button>
-            <button onClick={() => { setActiveTab('history'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex items-center gap-2 transition ${activeTab === 'history' ? 'text-[#fc8019] scale-105' : 'hover:text-white'}`}>
-              <Clock size={18} /><span>History</span>
-            </button>
-            <button onClick={() => { setActiveTab('wallet'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex items-center gap-2 transition ${activeTab === 'wallet' ? 'text-[#fc8019] scale-105' : 'hover:text-white'}`}>
-              <Wallet size={18} /><span>Wallet</span>
-            </button>
-            <button onClick={() => { setActiveTab('profile'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex items-center gap-2 transition ${activeTab === 'profile' ? 'text-[#fc8019] scale-105' : 'hover:text-white'}`}>
-              <User size={18} /><span>Profile</span>
-            </button>
-          </nav>
+                      <div className="space-y-1 max-w-md">
+                        <h2 className="text-base sm:text-2xl font-black text-white leading-tight">
+                          {slide.title}
+                        </h2>
+                        <p className="text-[11px] sm:text-xs text-slate-200 font-semibold line-clamp-2">
+                          {slide.subtitle}
+                        </p>
+                      </div>
 
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            slide.action();
+                          }}
+                          className="bg-[#fc8019] hover:bg-amber-400 text-slate-950 px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer"
+                        >
+                          {slide.cta} →
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Slide Dots */}
+              <div className="absolute bottom-3 right-4 z-20 flex items-center gap-1.5 bg-slate-950/70 px-2.5 py-1.5 rounded-full">
+                {TOP_HERO_SLIDES.map((s, idx) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    aria-label={s.title}
+                    onClick={() => setActiveSlideIdx(idx)}
+                    className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                      idx === activeSlideIdx ? 'w-5 bg-[#fc8019]' : 'w-1.5 bg-white/50'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+
+           {/* Categories Grid: 2 Rows x 4 Columns Stylish Cards */}
+<div className="space-y-3">
+  <div className="flex items-center gap-2.5">
+    <h3
+      className={`text-base sm:text-lg font-black tracking-tight ${
+        darkMode ? 'text-white' : 'text-slate-900'
+      }`}
+    >
+      Categories
+    </h3>
+    <span className="bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-black px-2.5 py-0.5 rounded-full">
+      🔥 Explore
+    </span>
+  </div>
+
+  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+    {[
+      { label: 'Fresh Vegetables', cat: 'Fresh Vegetables', imgKey: 'item1' },
+      { label: 'Fresh Fruits', cat: 'Fruits', imgKey: 'item2' },
+      { label: 'Dairy, Bread and Eggs', cat: 'Dairy Products', imgKey: 'item3' },
+      { label: 'Meat and Seafood', cat: 'Meat & Seafood', imgKey: 'item4' },
+      { label: 'Grocery', cat: 'Grocery', imgKey: 'item3' },
+      { label: 'Food', cat: 'Food', imgKey: 'item7' },
+      { label: 'Medicine', cat: 'Medicine', imgKey: 'item6' },
+      { label: 'Puja Samagri', cat: 'Puja Samagri', imgKey: 'item5' },
+    ].map((item) => {
+      const resolvedSrc = getAssetImg(item.imgKey) || heroImg || FALLBACK_FOOD_IMG;
+
+      return (
+        <button
+          key={item.label}
+          type="button"
+          onClick={() => setSelectedCategory(item.cat)}
+          className={`group rounded-3xl p-3 sm:p-3.5 border text-center flex flex-col items-center gap-2.5 transition-all duration-200 cursor-pointer hover:-translate-y-0.5 ${
+            darkMode
+              ? 'bg-slate-900/90 border-amber-500/30 hover:border-amber-400/70 shadow-lg shadow-black/30'
+              : 'bg-white border-amber-500/25 hover:border-amber-500 shadow-sm'
+          }`}
+        >
+          <div className="w-full h-24 sm:h-28 rounded-2xl overflow-hidden bg-slate-800 border border-slate-700/60">
+            <img
+              src={resolvedSrc}
+              alt={item.label}
+              loading="lazy"
+              onError={(e) => {
+                if (e.currentTarget.src !== FALLBACK_FOOD_IMG) {
+                  e.currentTarget.src = FALLBACK_FOOD_IMG;
+                }
+              }}
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+            />
+          </div>
+          <span
+            className={`text-xs sm:text-sm font-extrabold leading-snug line-clamp-2 ${
+              darkMode ? 'text-white' : 'text-slate-900'
+            }`}
+          >
+            {item.label}
+          </span>
+        </button>
+      );
+    })}
+  </div>
+</div>
+
+
+            {backendOrders.length > 0 && (
+              <div
+                onClick={() => setActiveTrackingOrder(backendOrders[0])}
+                className={`${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl flex justify-between items-center cursor-pointer`}
+              >
+                <div className="text-xs space-y-0.5 min-w-0">
+                  <p className="text-[10px] font-black text-emerald-400 uppercase">Recent Order • {backendOrders[0].status}</p>
+                  <p className="font-black truncate">{backendOrders[0].shopName}</p>
+                  <p className="text-slate-400 text-[11px] truncate">{backendOrders[0].items}</p>
+                </div>
+                <span className="text-xs font-black text-[#fc8019] shrink-0">Track 🛵</span>
+              </div>
+            )}
+          </div>
+        ) : selectedCategory && !selectedShop ? (
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => setSelectedCategory(null)}
+              className="text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft size={14} /> Back to Categories
+            </button>
+            <h3 className="text-xs font-black uppercase text-slate-400">{selectedCategory} Stores</h3>
+
+            {filteredShops.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-12">No {selectedCategory} stores available right now.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredShops.map((shop) => {
+                  const isFav = favorites.some((f) => String(f.id) === String(shop.id));
+                  const shopOpen = isShopOpenNow(shop);
+                  const cleanAddr = formatCleanShopAddress(shop.address, 'Ichapuram, Srikakulam, Andhra Pradesh');
+
+                  return (
+                    <div
+                      key={shop.id}
+                      onClick={() => {
+                        if (!shopOpen) {
+                          toast.error('❌ This shop is currently closed!');
+                          return;
+                        }
+                        setSelectedShop(shop);
+                      }}
+                      className={`${darkMode ? 'bg-slate-900 border-slate-800 hover:border-[#fc8019]' : 'bg-white border-gray-200'} border p-4 rounded-3xl flex items-center justify-between gap-3 cursor-pointer transition relative overflow-hidden ${!shopOpen ? 'opacity-80' : ''}`}
+                    >
+                      {!shopOpen && (
+                        <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-[1px] flex items-center justify-center z-20 pointer-events-none">
+                          <span className="bg-rose-600 text-white font-black px-3.5 py-1 rounded-full text-[11px] uppercase shadow-lg">
+                            SHOP CLOSED ❌
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-3 min-w-0">
+                        <ShopCardAutoMedia shop={shop} fallbackCategory={selectedCategory} />
+                        <div className="min-w-0 space-y-0.5">
+                          <h4 className="font-black text-sm text-[#fc8019] truncate">{shop.shopName || shop.name}</h4>
+                          <p className="text-xs text-slate-400 truncate">{cleanAddr}</p>
+                          <p className={`text-[10px] font-black uppercase ${shopOpen ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {shopOpen ? 'OPEN NOW' : 'CLOSED'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFavorites(isFav ? favorites.filter((f) => f.id !== shop.id) : [...favorites, shop]);
+                        }}
+                        className="p-2 text-rose-400 cursor-pointer shrink-0 z-30"
+                      >
+                        <Heart size={18} fill={isFav ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : selectedShop ? (
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => setSelectedShop(null)}
+              className="text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+            >
+              <ArrowLeft size={14} /> Back to Stores
+            </button>
+
+            <div className="bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 p-5 rounded-3xl space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-lg font-black truncate">{selectedShop.shopName || selectedShop.name}</h3>
+                <span
+                  className={`text-[10px] font-black px-2.5 py-1 rounded-full uppercase shrink-0 ${
+                    isShopOpenNow(selectedShop) ? 'bg-emerald-950 text-emerald-300' : 'bg-rose-950 text-rose-200'
+                  }`}
+                >
+                  {isShopOpenNow(selectedShop) ? 'OPEN' : 'CLOSED'}
+                </span>
+              </div>
+              <p className="text-xs font-bold opacity-90 truncate">
+                {formatCleanShopAddress(selectedShop.address, 'Ichapuram, Srikakulam, Andhra Pradesh')}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {backendFoodItems
+                .filter((item) => String(item.shopId ?? item.restaurantId ?? '') === String(selectedShop.id))
+                .map((item, idx) => {
+                  const itemId = item.id || idx;
+                  const itemName = item.itemName || item.name || 'Item';
+                  const basePrice = Number(item.price || 0);
+                  const itemOpen = isShopOpenNow(selectedShop) && isMenuItemOpenNow(item);
+                  const variants = getMenuItemVariants(item, selectedShop?.category);
+                  const hasVariants = variants.length > 0;
+                  const isExpanded = String(expandedWeightItemId) === String(itemId);
+                  const directCartItem = cart.find((c) => String(c.id) === String(itemId));
+
+                  const addVariantToCart = (label, priceVal, vKey = '') => {
+                    if (!itemOpen) {
+                      toast.error(`${itemName} is currently closed.`);
+                      return;
+                    }
+                    const entryId = vKey ? `${itemId}__${vKey}` : itemId;
+                    const fullName = vKey ? `${itemName} (${label})` : itemName;
+                    const existing = cart.find((c) => String(c.id) === String(entryId));
+                    if (existing) {
+                      setCart(cart.map((c) => (String(c.id) === String(entryId) ? { ...c, qty: c.qty + 1 } : c)));
+                    } else {
+                      setCart([...cart, { id: entryId, name: fullName, price: Number(priceVal || 0), qty: 1, shopId: selectedShop.id }]);
+                    }
+                    toast.success(`Added ${fullName}`);
+                  };
+
+                  return (
+                    <div
+                      key={itemId}
+                      className={`${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border p-3.5 rounded-2xl flex flex-col gap-2.5 ${!itemOpen ? 'opacity-65' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={resolveMediaUrl(item.imageUrl || item.image || item.photoUrl, FALLBACK_FOOD_IMG)}
+                            alt={itemName}
+                            loading="lazy"
+                            onError={(e) => {
+                              if (e.currentTarget.src !== FALLBACK_FOOD_IMG) {
+                                e.currentTarget.src = FALLBACK_FOOD_IMG;
+                              }
+                            }}
+                            className="w-16 h-16 rounded-2xl object-cover shrink-0 border border-slate-700 bg-slate-800"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-black text-xs sm:text-sm truncate">{itemName}</p>
+                            <p className="text-xs font-black text-[#fc8019]">₹{basePrice}</p>
+                          </div>
+                        </div>
+
+                        {!itemOpen ? (
+                          <span className="bg-rose-500/15 text-rose-400 border border-rose-500/30 px-3 py-1.5 rounded-xl font-black text-[11px] uppercase shrink-0">
+                            Closed
+                          </span>
+                        ) : !hasVariants && directCartItem ? (
+                          <div className="flex items-center bg-[#fc8019] text-slate-950 rounded-xl px-2.5 py-1.5 gap-2 font-black text-xs shrink-0">
+                            <button type="button" onClick={() => setCart(cart.map((c) => (String(c.id) === String(itemId) ? { ...c, qty: c.qty - 1 } : c)).filter((c) => c.qty > 0))} className="cursor-pointer">
+                              <Minus size={12} />
+                            </button>
+                            <span>{directCartItem.qty}</span>
+                            <button type="button" onClick={() => setCart(cart.map((c) => (String(c.id) === String(itemId) ? { ...c, qty: c.qty + 1 } : c)))} className="cursor-pointer">
+                              <Plus size={12} />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (hasVariants) {
+                                setExpandedWeightItemId(isExpanded ? null : itemId);
+                              } else {
+                                addVariantToCart(itemName, basePrice, '');
+                              }
+                            }}
+                            className="bg-slate-800 hover:bg-[#fc8019] text-[#fc8019] hover:text-slate-950 px-3.5 py-2 rounded-xl font-black text-xs cursor-pointer transition shrink-0"
+                          >
+                            {hasVariants && isExpanded ? 'CLOSE' : 'ADD +'}
+                          </button>
+                        )}
+                      </div>
+
+                      {itemOpen && hasVariants && isExpanded && (
+                        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
+                          {variants.map((v) => {
+                            const vCart = cart.find((c) => String(c.id) === String(`${itemId}__${v.key}`));
+                            return (
+                              <button
+                                key={v.key}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedItemVariants((prev) => ({ ...prev, [itemId]: v.key }));
+                                  addVariantToCart(v.label, v.price, v.key);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 cursor-pointer"
+                              >
+                                + {v.label} (₹{v.price}){vCart ? ` • ${vCart.qty}` : ''}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        ) : activeTab === 'wallet' ? (
+          <div className="space-y-4 max-w-xl mx-auto text-xs">
+            <div className="bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 p-5 rounded-3xl space-y-2">
+              <p className="text-[10px] font-black uppercase">Wallet Balance</p>
+              <h2 className="text-3xl font-black">₹{walletBalance.toFixed(2)}</h2>
+              <button
+                type="button"
+                onClick={() => setIsAddMoneyModalOpen(true)}
+                className="bg-slate-950 text-white px-4 py-2.5 rounded-2xl font-black text-xs cursor-pointer"
+              >
+                + Add Money
+              </button>
+            </div>
+
+            {isAddMoneyModalOpen && (
+              <div className="bg-slate-900 border border-slate-700 p-4 rounded-3xl space-y-2.5">
+                <input
+                  type="number"
+                  value={addAmountInput}
+                  onChange={(e) => setAddAmountInput(e.target.value)}
+                  placeholder="Enter amount (₹)"
+                  className="w-full bg-slate-800 border border-slate-700 p-2.5 rounded-xl outline-none"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const amt = parseFloat(addAmountInput);
+                      if (!amt || amt <= 0) return toast.error('Enter valid amount');
+                      setWalletBalance((prev) => prev + amt);
+                      setPaymentHistory((prev) => [
+                        { id: `TOPUP_${Date.now()}`, type: 'CREDIT', method: 'Wallet Top-up', amount: amt, date: new Date().toLocaleString(), status: 'Success' },
+                        ...prev,
+                      ]);
+                      setAddAmountInput('');
+                      setIsAddMoneyModalOpen(false);
+                      toast.success(`₹${amt} added!`);
+                    }}
+                    className="flex-1 bg-emerald-600 text-white py-2.5 rounded-xl font-black cursor-pointer"
+                  >
+                    Add to Wallet
+                  </button>
+                  <button type="button" onClick={() => setIsAddMoneyModalOpen(false)} className="bg-slate-800 px-4 rounded-xl cursor-pointer">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsWalletHistoryOpen(!isWalletHistoryOpen)}
+              className="w-full bg-slate-900 border border-slate-800 p-3.5 rounded-2xl flex justify-between items-center font-bold cursor-pointer"
+            >
+              <span>Wallet Transactions ({paymentHistory.length})</span>
+              <ChevronRight size={16} />
+            </button>
+
+            {isWalletHistoryOpen && (
+              <div className="space-y-2">
+                {paymentHistory.map((p) => (
+                  <div key={p.id} className="bg-slate-900 border border-slate-800 p-3 rounded-2xl flex justify-between">
+                    <div>
+                      <p className="font-bold">{p.method}</p>
+                      <p className="text-[10px] text-slate-400">{p.date}</p>
+                    </div>
+                    <span className={`font-black ${p.type === 'CREDIT' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {p.type === 'CREDIT' ? `+₹${p.amount}` : `-₹${p.amount}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+               ) : activeTab === 'history' ? (
+          <div className="space-y-4 max-w-4xl mx-auto text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                className="bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-amber-400 px-3.5 py-2 rounded-2xl font-black text-xs cursor-pointer"
+              >
+                ← Back to Dashboard
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  syncCustomerOrdersAndWallet(address.mobile);
+                  toast.success('🔄 Orders & Wallet refreshed');
+                }}
+                className="bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-amber-400 px-3.5 py-2 rounded-2xl font-black text-xs cursor-pointer"
+              >
+                Refresh 🔄
+              </button>
+            </div>
+
+            <h3 className="font-black uppercase tracking-wider text-slate-400 text-[11px]">
+              MY ORDERS & LIVE STATUS (LATEST ON TOP)
+            </h3>
+
+            {backendOrders.length === 0 ? (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-3xl p-10 text-center space-y-2">
+                <p className="text-slate-300 font-bold text-sm">📦 No active or past orders found.</p>
+                <p className="text-[11px] text-slate-400">
+                  Mobile: <span className="font-mono text-amber-400">{address.mobile || '9123456789'}</span>
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {backendOrders.map((ord, idx) => (
+                  <div
+                    key={ord.id || ord.orderId || idx}
+                    className={`${
+                      darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-gray-200'
+                    } border p-4 rounded-3xl space-y-2 shadow-sm`}
+                  >
+                    <div className="flex justify-between font-black">
+                      <span className="text-amber-400">{ord.orderId || `#ORD-${ord.id || idx + 1}`}</span>
+                      <span className="text-[#fc8019]">₹{Number(ord.totalAmount || 0).toFixed(2)}</span>
+                    </div>
+                    <p className="font-bold text-sm">{ord.shopName || ord.shop || 'Foodiee Store'}</p>
+                    <p className="text-slate-400">{ord.items || '-'}</p>
+                    <div className="flex justify-between items-center pt-2 border-t border-slate-800">
+                      <span className="text-emerald-400 font-bold">{ord.status || 'Confirmed'}</span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTrackingOrder(ord)}
+                          className="bg-[#fc8019] text-slate-950 px-3 py-1.5 rounded-xl font-black cursor-pointer"
+                        >
+                          Track
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => downloadReceiptPdf(ord)}
+                          className="bg-slate-800 px-3 py-1.5 rounded-xl font-bold cursor-pointer"
+                        >
+                          Receipt
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+        ) : activeTab === 'offers' ? (
+          <div className="space-y-3 max-w-xl mx-auto text-xs">
+            <h3 className="font-black uppercase text-slate-400">Scratch Cards</h3>
+            {scratchCards.length === 0 ? (
+              <p className="text-slate-400 text-center py-12">Place an order to unlock a scratch card.</p>
+            ) : (
+              scratchCards.map((card) => (
+                <div key={card.id} className="bg-slate-900 border border-amber-500/40 p-4 rounded-3xl flex justify-between items-center">
+                  <div>
+                    <p className="font-black text-amber-400">Scratch Card</p>
+                    <p className="text-[10px] text-slate-400">{card.timestamp}</p>
+                  </div>
+                  {card.isScratched ? (
+                    <span className="text-emerald-400 font-black">₹{card.amount} Claimed</span>
+                  ) : (
+                    <button type="button" onClick={() => setActiveScratchCard(card)} className="bg-amber-500 text-slate-950 px-3.5 py-2 rounded-xl font-black cursor-pointer">
+                      Scratch Now
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        ) : activeTab === 'refer' ? (
+          <div className="bg-slate-900 border border-amber-500/40 p-5 rounded-3xl max-w-md mx-auto text-center space-y-3 text-xs">
+            <Gift size={32} className="mx-auto text-amber-400" />
+            <h3 className="text-base font-black">Refer & Earn ₹20 Each</h3>
+            <p className="text-slate-300">
+              When your friend registers with your code and completes a <b>₹199+</b> order (Delivered), both of you get <b>₹20</b>.
+            </p>
+            <div className="bg-slate-950 border border-dashed border-amber-500/50 p-3 rounded-2xl font-black text-lg text-amber-400 tracking-widest">
+              {myReferralCode}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(myReferralCode);
+                  toast.success(`Copied ${myReferralCode}`);
+                }}
+                className="flex-1 bg-slate-800 py-2.5 rounded-2xl font-black cursor-pointer"
+              >
+                Copy Code
+              </button>
+              <a
+                href={`https://api.whatsapp.com/send?text=${encodeURIComponent(
+                  `Try Foodiee App: https://github.com/foodieedelivery-a11y/service-/raw/main/foodiee.apk — Use code *${myReferralCode}* on ₹199+ delivered order and both get ₹20!`
+                )}`}
+                target="_blank"
+                rel="noreferrer"
+                className="flex-1 bg-emerald-600 text-white py-2.5 rounded-2xl font-black cursor-pointer flex items-center justify-center"
+              >
+                Share WhatsApp
+              </a>
+            </div>
+          </div>
+               ) : activeTab === 'favorites' ? (
+          <div className="space-y-4 max-w-4xl mx-auto text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                className="bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-amber-400 px-3.5 py-2 rounded-2xl font-black text-xs cursor-pointer"
+              >
+                ← Back to Dashboard
+              </button>
+              <span className="text-[11px] font-bold text-slate-400">
+                {favorites.length} {favorites.length === 1 ? 'Store' : 'Stores'} Saved
+              </span>
+            </div>
+
+            <h3 className="font-black uppercase tracking-wider text-slate-400 text-[11px]">
+              FAVORITE STORES
+            </h3>
+
+            {favorites.length === 0 ? (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-3xl p-10 text-center space-y-2">
+                <p className="text-slate-300 font-bold text-sm">❤️ No favorites yet.</p>
+                <p className="text-[11px] text-slate-400">
+                  Tap the heart icon on any store to save it here for quick access.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {favorites.map((shop) => {
+                  const shopOpen = isShopOpenNow(shop);
+                  const cleanAddr = formatCleanShopAddress(
+                    shop.address,
+                    'Ichapuram, Srikakulam, Andhra Pradesh'
+                  );
+
+                  return (
+                    <div
+                      key={shop.id}
+                      onClick={() => {
+                        if (!shopOpen) {
+                          toast.error('❌ This shop is currently closed!');
+                          return;
+                        }
+                        setSelectedCategory(shop.category || 'Food');
+                        setSelectedShop(shop);
+                        setActiveTab('home');
+                      }}
+                      className={`${
+                        darkMode
+                          ? 'bg-slate-900 border-slate-800 hover:border-[#fc8019]'
+                          : 'bg-white border-gray-200 hover:border-[#fc8019]'
+                      } border p-4 rounded-3xl flex items-center justify-between gap-3 cursor-pointer transition shadow-sm`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <ShopCardAutoMedia shop={shop} fallbackCategory={shop.category || 'Food'} />
+                        <div className="min-w-0 space-y-0.5">
+                          <h4 className="font-black text-sm text-[#fc8019] truncate">
+                            {shop.shopName || shop.name}
+                          </h4>
+                          <p className="text-[11px] text-slate-400 truncate">{cleanAddr}</p>
+                          <p
+                            className={`text-[10px] font-black uppercase ${
+                              shopOpen ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {shopOpen ? 'OPEN NOW' : 'CLOSED'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFavorites((prev) => prev.filter((f) => String(f.id) !== String(shop.id)));
+                          toast.success('Removed from favorites');
+                        }}
+                        title="Remove from Favorites"
+                        className="p-2 rounded-xl bg-slate-800/80 text-rose-400 hover:bg-rose-500/20 cursor-pointer shrink-0"
+                      >
+                                              <Heart size={17} fill="currentColor" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="max-w-xl mx-auto space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                className="bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-amber-400 px-3.5 py-2 rounded-2xl font-black text-xs cursor-pointer"
+              >
+                ← Back to Dashboard
+              </button>
+              <span className="text-[11px] font-bold text-emerald-400">
+                Wallet: ₹{walletBalance.toFixed(2)}
+              </span>
+            </div>
+
+            {/* Profile Card */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3 shadow-lg">
+              <div className="flex items-center gap-4">
+                <div className="w-16 h-16 rounded-2xl bg-amber-500/15 border-2 border-[#fc8019] flex items-center justify-center text-2xl font-black text-[#fc8019] shrink-0">
+                  {String(address.name || 'BOMMALI NAVEEN').charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <h3 className="text-base font-black text-white truncate">
+                    {address.name || 'BOMMALI NAVEEN'}
+                  </h3>
+                  <p className="text-xs font-mono text-slate-300">
+                    +91 {String(address.mobile || '9123456789').replace(/\D/g, '').slice(-10)}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !isEditingAddress;
+                      setIsEditingAddress(next);
+                      if (next) {
+                        setEditableAddress({
+                          ...address,
+                          name: address.name || 'BOMMALI NAVEEN',
+                          mobile: String(address.mobile || '9123456789').replace(/\D/g, '').slice(-10),
+                        });
+                      }
+                    }}
+                    className="text-xs font-black text-[#fc8019] hover:underline flex items-center gap-1 pt-0.5 cursor-pointer"
+                  >
+                    {isEditingAddress ? 'Close Edit ✕' : 'Edit Profile Details ✏️'}
+                  </button>
+                </div>
+              </div>
+
+              {isEditingAddress && (
+                <form
+                  onSubmit={handleSaveProfileDetails}
+                  className="pt-3 border-t border-slate-800 space-y-2.5 text-xs"
+                >
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-slate-400 block mb-1">
+                      Name
+                    </label>
+                    <input
+                      type="text"
+                      value={editableAddress?.name || ''}
+                      onChange={(e) =>
+                        setEditableAddress((prev) => ({ ...prev, name: e.target.value }))
+                      }
+                      placeholder="Enter Name"
+                      className="w-full bg-slate-800 border border-slate-700 px-3 py-2 rounded-xl text-white font-bold outline-none focus:border-[#fc8019]"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-slate-400 block mb-1">
+                      Mobile Number
+                    </label>
+                    <input
+                      type="tel"
+                      maxLength={10}
+                      value={editableAddress?.mobile || ''}
+                      onChange={(e) =>
+                        setEditableAddress((prev) => ({
+                          ...prev,
+                          mobile: e.target.value.replace(/\D/g, '').slice(-10),
+                        }))
+                      }
+                      placeholder="10-digit Mobile Number"
+                      className="w-full bg-slate-800 border border-slate-700 px-3 py-2 rounded-xl text-white font-mono font-bold outline-none focus:border-[#fc8019]"
+                      required
+                    />
+                  </div>
+
+                  <div className="flex gap-2 pt-1">
+                    <button
+                      type="submit"
+                      className="flex-1 bg-[#fc8019] hover:bg-amber-400 text-slate-950 py-2.5 rounded-xl font-black cursor-pointer"
+                    >
+                      Save Profile
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingAddress(false)}
+                      className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2.5 rounded-xl font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
+            {/* Quick Summary Tiles: Orders, Wallet, Favorites */}
+            <div className="grid grid-cols-3 gap-2.5 text-center">
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className="bg-slate-900 hover:bg-slate-800/90 border border-slate-800 p-3.5 rounded-2xl space-y-1 cursor-pointer transition"
+              >
+                <p className="text-lg">📦</p>
+                <p className="font-black text-xs text-white">Orders</p>
+                <p className="text-[10px] text-slate-400 font-bold">
+                  {backendOrders.length > 0 ? `${backendOrders.length} Orders` : 'Past & Live'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('wallet')}
+                className="bg-slate-900 hover:bg-slate-800/90 border border-slate-800 p-3.5 rounded-2xl space-y-1 cursor-pointer transition"
+              >
+                <p className="text-lg">💰</p>
+                <p className="font-black text-xs text-white">Wallet</p>
+                <p className="text-xs text-emerald-400 font-black">₹{walletBalance.toFixed(0)}</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('favorites')}
+                className="bg-slate-900 hover:bg-slate-800/90 border border-slate-800 p-3.5 rounded-2xl space-y-1 cursor-pointer transition"
+              >
+                <p className="text-lg">❤️</p>
+                <p className="font-black text-xs text-white">Favorites</p>
+                <p className="text-[10px] text-slate-400 font-bold">{favorites.length} Saved</p>
+              </button>
+            </div>
+
+            {/* Menu Rows */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl divide-y divide-slate-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setActiveTab('wallet')}
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 text-left cursor-pointer transition"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-xl bg-teal-500/15 text-teal-400 flex items-center justify-center text-base">
+                    💳
+                  </span>
+                  <div>
+                    <p className="font-black text-xs sm:text-sm text-white">
+                      Payment Details & Transactions
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      View all wallet history, order payments & IDs
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-slate-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLoadPreviousSavedAddress}
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 text-left cursor-pointer transition"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center text-base">
+                    📌
+                  </span>
+                  <div>
+                    <p className="font-black text-xs sm:text-sm text-white">
+                      Saved Addresses ({getAllSavedAddressesList().length})
+                    </p>
+                    <p className="text-[11px] text-slate-400 truncate max-w-[240px] sm:max-w-xs">
+                      {address.street
+                        ? `${address.street}, ${address.district || 'Ichapuram'}`
+                        : 'View & select all saved delivery locations'}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-slate-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('offers')}
+                className="w-full p-4 flex items-center justify-between hover:bg-slate-800/60 text-left cursor-pointer transition"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-9 h-9 rounded-xl bg-purple-500/15 text-purple-400 flex items-center justify-center text-base">
+                    🎁
+                  </span>
+                  <div>
+                    <p className="font-black text-xs sm:text-sm text-white">* Offers & Rewards</p>
+                    <p className="text-[11px] text-slate-400">Scratch cards hub & coupons</p>
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-slate-400" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('refer')}
+              className="w-full bg-slate-900 hover:bg-slate-800/90 border border-slate-800 px-4 py-3.5 rounded-2xl flex items-center gap-2.5 font-black text-xs text-white cursor-pointer"
+            >
+              <span className="text-purple-400 text-base">🎁</span>
+              <span>Refer & Earn (₹20)</span>
+            </button>
+          </div>
+        )}
+
+            
+      </main>
+
+      {/* Support Chat Button */}
+      <button
+        type="button"
+        onClick={() => setChatOpen(!chatOpen)}
+        className="fixed right-4 sm:right-6 bottom-20 z-40 bg-emerald-600 hover:bg-emerald-500 text-white p-3.5 rounded-full shadow-xl cursor-pointer"
+        title="Support Chat"
+      >
+        <MessageCircle size={18} />
+      </button>
+
+      {chatOpen && (
+        <div className="fixed right-4 sm:right-6 bottom-32 z-50 w-[calc(100vw-2rem)] max-w-xs sm:max-w-sm bg-slate-900 border border-slate-700 rounded-3xl p-3.5 space-y-2.5 text-xs shadow-2xl">
+          <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+            <span className="font-black text-emerald-400">Foodiee Support</span>
+            <button type="button" onClick={() => setChatOpen(false)} className="text-slate-400 cursor-pointer">✕</button>
+          </div>
+          <div className="h-40 overflow-y-auto space-y-2">
+            {chatMessages.map((m, i) => (
+              <div key={i} className={`p-2 rounded-xl max-w-[85%] ${m.sender === 'user' ? 'bg-[#fc8019] text-slate-950 ml-auto font-bold' : 'bg-slate-800'}`}>
+                {m.text}
+              </div>
+            ))}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!inputMsg.trim()) return;
+              setChatMessages([...chatMessages, { sender: 'user', text: inputMsg }, { sender: 'support', text: 'We received your message and will assist shortly.' }]);
+              setInputMsg('');
+            }}
+            className="flex gap-1.5"
+          >
+            <input
+              type="text"
+              value={inputMsg}
+              onChange={(e) => setInputMsg(e.target.value)}
+              placeholder="Ask help..."
+              className="flex-1 bg-slate-800 border border-slate-700 px-2.5 py-1.5 rounded-xl outline-none"
+            />
+            <button type="submit" className="bg-[#fc8019] text-slate-950 px-3 rounded-xl font-black cursor-pointer">Send</button>
+          </form>
         </div>
+      )}
 
-      </div>
+      {/* Floating Cart Bar */}
+      {!isPaymentScreen && !activeTrackingOrder && cart.length > 0 && (
+        <div className="fixed bottom-14 inset-x-0 z-40 px-3 sm:px-6">
+          <div className="w-full max-w-6xl mx-auto bg-slate-900 border border-[#fc8019]/50 px-4 py-2.5 rounded-2xl flex justify-between items-center shadow-2xl">
+            <div className="text-xs">
+              <span className="text-slate-400 font-bold">{cart.reduce((a, b) => a + b.qty, 0)} items • </span>
+              <span className="font-black text-[#fc8019]">₹{subtotal + deliveryFee}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsPaymentScreen(true)}
+              className="bg-[#fc8019] text-slate-950 px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1 cursor-pointer"
+            >
+              <span>Proceed to Pay</span>
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Navigation */}
+      <nav className={`fixed bottom-0 inset-x-0 h-14 border-t z-40 ${darkMode ? 'bg-slate-900/95 border-slate-800 text-slate-400' : 'bg-white/95 border-gray-200 text-gray-500'}`}>
+        <div className="w-full max-w-6xl mx-auto h-full flex justify-around items-center text-[11px] font-bold">
+          <button type="button" onClick={() => { setActiveTab('home'); setSelectedCategory(null); setSelectedShop(null); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'home' ? 'text-[#fc8019]' : ''}`}>
+            <ShoppingBag size={17} />
+            <span>Home</span>
+          </button>
+          <button type="button" onClick={() => { setActiveTab('history'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'history' ? 'text-[#fc8019]' : ''}`}>
+            <Clock size={17} />
+            <span>History</span>
+          </button>
+          <button type="button" onClick={() => { setActiveTab('wallet'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'wallet' ? 'text-[#fc8019]' : ''}`}>
+            <Wallet size={17} />
+            <span>Wallet</span>
+          </button>
+          <button type="button" onClick={() => { setActiveTab('profile'); setIsPaymentScreen(false); setActiveTrackingOrder(null); }} className={`flex flex-col items-center cursor-pointer ${activeTab === 'profile' ? 'text-[#fc8019]' : ''}`}>
+            <User size={17} />
+            <span>Profile</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }
