@@ -4103,7 +4103,7 @@ const [referralHistory, setReferralHistory] = useState(() => {
                  {/* Support Chat Button */}
       <a
         href={`https://wa.me/917893521159?text=${encodeURIComponent(
-          `Thank you for choosing Foodiee!`
+          `How can I help you today!`
         )}`}
         target="_blank"
         rel="noopener noreferrer"
