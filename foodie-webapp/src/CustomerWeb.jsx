@@ -70,6 +70,33 @@ import sweet5 from './assets/sweet5.jpg';
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://api.foodiee.shop';
 const RAZORPAY_KEY_ID = import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_TTbofIebO8RB99';
 
+const SESSION_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+const readCustomerSession = () => {
+  try {
+    const raw = localStorage.getItem('foodiee_web_session');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.loggedIn && Number(parsed?.expiresAt) > Date.now()) {
+        return parsed;
+      }
+    }
+    if (localStorage.getItem('foodiee_web_logged_in') === 'true') {
+      const mobile = String(
+        JSON.parse(localStorage.getItem('foodiee_web_active_address') || '{}')?.mobile || ''
+      )
+        .replace(/\D/g, '')
+        .slice(-10);
+      const migrated = { loggedIn: true, mobile, expiresAt: Date.now() + SESSION_TTL_MS };
+      localStorage.setItem('foodiee_web_session', JSON.stringify(migrated));
+      return migrated;
+    }
+  } catch {}
+  localStorage.removeItem('foodiee_web_session');
+  localStorage.removeItem('foodiee_web_logged_in');
+  return null;
+};
+
 const loadRazorpayCheckoutScript = () =>
   new Promise((resolve, reject) => {
     if (typeof window !== 'undefined' && window.Razorpay) {
@@ -550,6 +577,9 @@ export default function CustomerWeb() {
   const [backendFoodItems, setBackendFoodItems] = useState([]);
   const [allShops, setAllShops] = useState([]);
   const [backendOrders, setBackendOrders] = useState([]);
+  const [selectedShopItems, setSelectedShopItems] = useState([]);
+  const [visibleShopCount, setVisibleShopCount] = useState(6);
+  const [visibleItemCount, setVisibleItemCount] = useState(10);
 
   const [savedAddresses, setSavedAddresses] = useState(() => {
     try {
@@ -842,12 +872,8 @@ const [referralHistory, setReferralHistory] = useState(() => {
   ]);
      const [inputMsg, setInputMsg] = useState('');
 
-  const [isCustomerLoggedIn, setIsCustomerLoggedIn] = useState(() => {
-    try {
-      return localStorage.getItem('foodiee_web_logged_in') === 'true';
-    } catch {
-      return false;
-    }
+   const [isCustomerLoggedIn, setIsCustomerLoggedIn] = useState(() => {
+    return Boolean(readCustomerSession()?.loggedIn);
   });
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
@@ -929,6 +955,15 @@ const [referralHistory, setReferralHistory] = useState(() => {
       setShowAuthModal(false);
       setAuthPassword('');
 
+      localStorage.setItem(
+        'foodiee_web_session',
+        JSON.stringify({
+          loggedIn: true,
+          mobile: cleanMob,
+          expiresAt: Date.now() + SESSION_TTL_MS,
+        })
+      );
+
       localStorage.setItem('foodiee_web_logged_in', 'true');
       localStorage.setItem('foodiee_web_active_address', JSON.stringify(updatedAddr));
 
@@ -968,6 +1003,30 @@ const [referralHistory, setReferralHistory] = useState(() => {
     localStorage.removeItem('foodiee_web_wallet_history');
     toast.success('Signed out');
   };
+
+  useEffect(() => {
+    if (!isCustomerLoggedIn) return;
+    let expiresAt = 0;
+    try {
+      expiresAt = Number(
+        JSON.parse(localStorage.getItem('foodiee_web_session') || '{}')?.expiresAt || 0
+      );
+    } catch {}
+    if (!expiresAt) return;
+
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) {
+      handleCustomerSignOut();
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      toast('Session expired. Please sign in again.');
+      handleCustomerSignOut();
+    }, remaining);
+
+    return () => clearTimeout(timer);
+  }, [isCustomerLoggedIn]);
 
     const syncCustomerOrdersAndWallet = async (targetMobile = address?.mobile) => {
     const cleanMob = String(targetMobile || '').replace(/\D/g, '').slice(-10);
@@ -1084,6 +1143,43 @@ const [referralHistory, setReferralHistory] = useState(() => {
     }
   };
 
+  const loadMobileScratchCards = async (mobile) => {
+    const cleanMob = String(mobile || '').replace(/\D/g, '').slice(-10);
+    if (!/^\d{10}$/.test(cleanMob)) {
+      setScratchCards([]);
+      return;
+    }
+
+    let localCards = [];
+    try {
+      localCards = JSON.parse(
+        localStorage.getItem(`foodiee_web_scratch_cards_${cleanMob}`) || '[]'
+      );
+      if (Array.isArray(localCards)) setScratchCards(localCards);
+    } catch {
+      setScratchCards([]);
+    }
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/scratch-cards/customer/${cleanMob}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const raw = await res.json();
+      const serverList = Array.isArray(raw) ? raw : raw?.cards || raw?.data || [];
+      if (!Array.isArray(serverList)) return;
+
+      const mergedMap = new Map();
+      [...serverList, ...localCards].forEach((card, idx) => {
+        const key = String(card?.id ?? card?.orderId ?? `sc_${idx}`);
+        if (!mergedMap.has(key)) mergedMap.set(key, card);
+      });
+      const merged = Array.from(mergedMap.values());
+      setScratchCards(merged);
+      localStorage.setItem(`foodiee_web_scratch_cards_${cleanMob}`, JSON.stringify(merged));
+    } catch {}
+  };
+
 
   const creditWalletInDb = async (mobile, amount, reason, refId) => {
     const cleanMob = String(mobile || '').replace(/\D/g, '').slice(-10);
@@ -1149,35 +1245,200 @@ const [referralHistory, setReferralHistory] = useState(() => {
     toast.success('Profile updated!');
   };
 
-  useEffect(() => {
-    const fetchCatalogAndOrders = async () => {
+    useEffect(() => {
+    let cancelled = false;
+
+    // 1. Cache ఉంటే వెంటనే konni shops & items చూపించండి
+    try {
+      const cachedShops = JSON.parse(localStorage.getItem('foodiee_web_shops_cache') || '[]');
+      if (Array.isArray(cachedShops) && cachedShops.length > 0) {
+        setAllShops(cachedShops);
+      }
+      const cachedItems = JSON.parse(localStorage.getItem('foodiee_web_items_cache') || '[]');
+      if (Array.isArray(cachedItems) && cachedItems.length > 0) {
+        setBackendFoodItems(cachedItems);
+      }
+    } catch {}
+
+    // 2. ముందుగా Shops మాత్రమే లోడ్ చేయండి (fast first paint)
+    const loadShopsFirst = async () => {
       try {
-        const [foodRes, shopRes] = await Promise.all([
-          fetch(`${API_BASE_URL}/api/food/all`),
-          fetch(`${API_BASE_URL}/api/shop/all`),
-        ]);
-
-        if (foodRes.ok) {
-          const foodData = await foodRes.json();
-          setBackendFoodItems(Array.isArray(foodData) ? foodData : foodData.items || []);
-        }
-
-        if (shopRes.ok) {
+        const shopRes = await fetch(`${API_BASE_URL}/api/shop/all`);
+        if (shopRes.ok && !cancelled) {
           const shopData = await shopRes.json();
-          setAllShops(Array.isArray(shopData) ? shopData : shopData.shops || []);
+          const list = Array.isArray(shopData) ? shopData : shopData.shops || [];
+          // First 6 shops immediately, remaining right after
+          setAllShops(list.slice(0, 6));
+          if (list.length > 6) {
+            setTimeout(() => {
+              if (!cancelled) setAllShops(list);
+            }, 60);
+          }
+          try {
+            localStorage.setItem('foodiee_web_shops_cache', JSON.stringify(list.slice(0, 60)));
+          } catch {}
         }
-
-        await syncCustomerOrdersAndWallet(address.mobile);
       } catch (err) {
-        console.error('Error loading Foodiee web data:', err);
+        console.error('Error loading shops:', err);
       }
     };
 
-    fetchCatalogAndOrders();
-    const interval = setInterval(fetchCatalogAndOrders, 25000);
-    return () => clearInterval(interval);
-  }, [address.mobile]);
+    // 3. Remaining items & user data background లో లోడ్ చేయండి
+       const loadItemsInBackground = async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20000);
+      try {
+        const foodRes = await fetch(`${API_BASE_URL}/api/food/all`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (foodRes.ok && !cancelled) {
+          const foodData = await foodRes.json();
+          const items = Array.isArray(foodData) ? foodData : foodData.items || [];
 
+          // Prune to keep at most 2-3 initial items per shop for fast first paint
+          const perShopCount = new Map();
+          const initialShopBatch = [];
+          for (const it of items) {
+            const shopKey = String(it?.shopId ?? it?.restaurantId ?? '');
+            const count = perShopCount.get(shopKey) || 0;
+            if (count < 3) {
+              initialShopBatch.push(it);
+              perShopCount.set(shopKey, count + 1);
+            }
+          }
+
+          setBackendFoodItems(
+            initialShopBatch.length > 0 ? initialShopBatch : items.slice(0, 18)
+          );
+
+          if (items.length > initialShopBatch.length) {
+            const flushRemaining = () => {
+              if (!cancelled) {
+                setBackendFoodItems((prev) => {
+                  const map = new Map();
+                  [...prev, ...items].forEach((it, idx) => {
+                    const key = String(
+                      it?.id ?? `${it?.shopId ?? 's'}_${it?.itemName ?? it?.name ?? idx}`
+                    );
+                    map.set(key, it);
+                  });
+                  return Array.from(map.values());
+                });
+              }
+            };
+            if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+              window.requestIdleCallback(flushRemaining, { timeout: 1000 });
+            } else {
+              setTimeout(flushRemaining, 150);
+            }
+          }
+
+          try {
+            localStorage.setItem(
+              'foodiee_web_items_cache',
+              JSON.stringify(items.slice(0, 250))
+            );
+          } catch {}
+        }
+
+        if (!cancelled && isCustomerLoggedIn) {
+          await syncCustomerOrdersAndWallet(address.mobile);
+          await loadMobileScratchCards(address.mobile);
+        }
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          console.error('Error loading food items in background:', err);
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+
+    loadShopsFirst();
+    const bgTimer = setTimeout(loadItemsInBackground, 200);
+    const interval = setInterval(() => {
+      loadShopsFirst();
+      loadItemsInBackground();
+    }, 30000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(bgTimer);
+      clearInterval(interval);
+    };
+  }, [address.mobile, isCustomerLoggedIn]);
+
+  // Selected shop ఓపెన్ చేసినప్పుడు ఆ షాప్ ఐటమ్స్ ముందుగా లోడ్ చేయండి
+  useEffect(() => {
+    setVisibleItemCount(10);
+    if (!selectedShop?.id) {
+      setSelectedShopItems([]);
+      return;
+    }
+
+    let cancelled = false;
+    const cacheKey = `foodiee_web_shop_items_${selectedShop.id}`;
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheKey) || '[]');
+      if (Array.isArray(cached) && cached.length > 0) {
+        setSelectedShopItems(cached);
+      }
+    } catch {}
+
+           const loadSelectedShopMenu = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/food/shop/${selectedShop.id}`, {
+          cache: 'no-store',
+        });
+
+        if (!res.ok && !cancelled) {
+          const allRes = await fetch(`${API_BASE_URL}/api/food/all`, { cache: 'no-store' });
+          if (allRes.ok) {
+            const rawAll = await allRes.json();
+            const allList = Array.isArray(rawAll) ? rawAll : rawAll?.items || [];
+            const shopOnly = allList.filter(
+              (item) => String(item.shopId ?? item.restaurantId ?? '') === String(selectedShop.id)
+            );
+            setSelectedShopItems(shopOnly.slice(0, 12));
+            if (shopOnly.length > 12) {
+              setTimeout(() => {
+                if (!cancelled) setSelectedShopItems(shopOnly);
+              }, 120);
+            }
+          }
+          return;
+        }
+
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          const list = Array.isArray(data) ? data : data?.items || [];
+          setSelectedShopItems(list.slice(0, 12));
+          if (list.length > 12) {
+            setTimeout(() => {
+              if (!cancelled) setSelectedShopItems(list);
+            }, 120);
+          }
+          setBackendFoodItems((prev) => {
+            const map = new Map();
+            [...prev, ...list].forEach((it, i) => {
+              const key = String(it?.id ?? `${it?.shopId ?? 's'}_${it?.itemName ?? it?.name ?? i}`);
+              map.set(key, it);
+            });
+            return Array.from(map.values());
+          });
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify(list.slice(0, 100)));
+          } catch {}
+        }
+      } catch {}
+    };
+    loadSelectedShopMenu();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedShop?.id]);
 
   const subtotal = cart.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
   const shopLat = Number(selectedShop?.lat || 19.1161);
@@ -2736,175 +2997,175 @@ const [referralHistory, setReferralHistory] = useState(() => {
               </div>
             </div>
 
-            {/* Payment Section (Matches image_d371ef.png) */}
-            <div className="space-y-3.5 text-xs">
-              {/* 1. WALLET */}
-              <div className={`${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-2.5`}>
-                <span className="font-black text-slate-400 uppercase tracking-wider text-[11px] block">
-                  1. WALLET
-                </span>
-                <label className="flex items-center justify-between bg-slate-800/80 border border-slate-700/70 px-3.5 py-3 rounded-2xl cursor-pointer">
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-base">💰</span>
-                    <span className="font-black text-white text-xs sm:text-sm">foodiee Wallet</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-emerald-400 font-black text-xs sm:text-sm">
-                      Bal: ₹{walletBalance.toFixed(2)}
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={useWalletBalance}
-                      onChange={(e) => setUseWalletBalance(e.target.checked)}
-                      className="w-4 h-4 rounded accent-[#fc8019] cursor-pointer"
-                    />
-                  </div>
-                </label>
+                       {/* Payment & Wallet Section — Login అయ్యాక మాత్రమే create/render అవుతుంది */}
+            {!isCustomerLoggedIn ? (
+              <div className="bg-slate-900 border-2 border-[#fc8019] rounded-3xl p-5 space-y-3 shadow-2xl">
+                <div>
+                  <h4 className="text-sm sm:text-base font-black text-white">Almost There</h4>
+                  <p className="text-xs text-slate-300">
+                    Please Login / Sign Up to place order &amp; sync wallet
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingCheckoutAfterAuth(true);
+                    setAuthMode('login');
+                    setShowAuthModal(true);
+                  }}
+                  className="w-full bg-[#fc8019] hover:bg-amber-400 text-slate-950 py-3 rounded-2xl font-black text-xs sm:text-sm cursor-pointer"
+                >
+                  Proceed with Phone Number
+                </button>
               </div>
-
-              {/* PAY ONLINE & UPI APPS */}
-              <div className={`${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-2.5`}>
-                <div className="flex justify-between items-center">
-                  <span className="font-black text-slate-400 uppercase tracking-wider text-[11px]">
-                    PAY ONLINE & UPI APPS
+            ) : (
+              <div className="space-y-3.5 text-xs">
+                {/* 1. WALLET */}
+                <div className={`${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-2.5`}>
+                  <span className="font-black text-slate-400 uppercase tracking-wider text-[11px] block">
+                    1. WALLET
                   </span>
-                  <span className="font-black text-emerald-400 text-xs sm:text-sm">
-                    ₹{totalAmount.toFixed(2)}
-                  </span>
+                  <label className="flex items-center justify-between bg-slate-800/80 border border-slate-700/70 px-3.5 py-3 rounded-2xl cursor-pointer">
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-base">💰</span>
+                      <span className="font-black text-white text-xs sm:text-sm">foodiee Wallet</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-emerald-400 font-black text-xs sm:text-sm">
+                        Bal: ₹{walletBalance.toFixed(2)}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={useWalletBalance}
+                        onChange={(e) => setUseWalletBalance(e.target.checked)}
+                        className="w-4 h-4 rounded accent-[#fc8019] cursor-pointer"
+                      />
+                    </div>
+                  </label>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isPlacingOrder}
-                  onClick={() => handleOnlinePay('Razorpay Online')}
-                  className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white px-4 py-3.5 rounded-2xl flex items-center justify-between shadow-lg cursor-pointer transition"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <CreditCard size={17} className="text-blue-200 shrink-0" />
-                    <span className="font-black text-xs sm:text-sm">Pay with Razorpay</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="bg-white/15 px-2.5 py-1 rounded-full font-black text-xs">
+                {/* PAY ONLINE & UPI APPS */}
+                <div className={`${darkMode ? 'bg-slate-900/95 border-slate-800' : 'bg-white border-gray-200'} border p-4 rounded-3xl space-y-2.5`}>
+                  <div className="flex justify-between items-center">
+                    <span className="font-black text-slate-400 uppercase tracking-wider text-[11px]">
+                      PAY ONLINE &amp; UPI APPS
+                    </span>
+                    <span className="font-black text-emerald-400 text-xs sm:text-sm">
                       ₹{totalAmount.toFixed(2)}
                     </span>
-                    <ChevronRight size={15} />
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isPlacingOrder}
-                  onClick={() => handleOnlinePay('PhonePe')}
-                  className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-white px-4 py-3 rounded-2xl flex items-center justify-between cursor-pointer transition"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-[11px] flex items-center justify-center shrink-0">
-                      Pe
-                    </span>
-                    <span className="font-extrabold text-xs sm:text-sm">PhonePe</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="bg-emerald-500/15 text-emerald-400 px-2.5 py-0.5 rounded-full font-black text-xs">
-                      ₹{totalAmount.toFixed(2)}
-                    </span>
-                    <ChevronRight size={15} className="text-slate-400" />
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isPlacingOrder}
-                  onClick={() => handleOnlinePay('Google Pay / GPay')}
-                  className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-white px-4 py-3 rounded-2xl flex items-center justify-between cursor-pointer transition"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-lg bg-white text-slate-900 font-black text-xs flex items-center justify-center shrink-0">
-                      G
-                    </span>
-                    <span className="font-extrabold text-xs sm:text-sm">Google Pay / GPay</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="bg-emerald-500/15 text-emerald-400 px-2.5 py-0.5 rounded-full font-black text-xs">
-                      ₹{totalAmount.toFixed(2)}
-                    </span>
-                    <ChevronRight size={15} className="text-slate-400" />
-                  </div>
-                </button>
-
-                {/* UPI / UPI ID Box */}
-                <div className="bg-slate-950/70 border border-slate-800 p-3.5 rounded-2xl space-y-2.5 pt-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-black text-amber-400 uppercase text-[11px]">
-                      UPI / UPI ID
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleOnlinePay('UPI QR / Apps')}
-                      className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1 cursor-pointer"
-                    >
-                      <QrCode size={13} /> Open UPI QR / Apps
-                    </button>
                   </div>
 
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={upiIdInput}
-                      onChange={(e) => setUpiIdInput(e.target.value)}
-                      placeholder="Enter UPI ID (e.g. name@ybl)"
-                      className="flex-1 bg-slate-900 border border-slate-700 px-3 py-2.5 rounded-xl outline-none text-xs text-white"
-                    />
-                    <button
-                      type="button"
-                      disabled={isPlacingOrder}
-                      onClick={handleUpiIdPay}
-                      className="bg-[#fc8019] hover:bg-amber-400 text-slate-950 px-4 py-2.5 rounded-xl font-black text-xs shrink-0 cursor-pointer"
-                    >
-                      Pay ₹{Math.round(totalAmount)}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Cash on Delivery (COD) */}
-              <button
-                type="button"
-                disabled={isPlacingOrder}
-                onClick={() => processOrderCompletion('Cash on Delivery (COD)')}
-                className={`w-full ${darkMode ? 'bg-slate-900/95 hover:bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border px-4 py-3.5 rounded-3xl flex items-center justify-between cursor-pointer transition`}
-              >
-                <div className="flex items-center gap-2.5">
-                  <Banknote size={18} className="text-emerald-400 shrink-0" />
-                  <span className="font-black text-white text-xs sm:text-sm">Cash on Delivery (COD)</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-amber-400 font-black text-xs">Pay at Doorstep</span>
-                                <span className="text-slate-400 text-xs">⌄</span>
-                </div>
-              </button>
-
-              {!isCustomerLoggedIn && (
-                <div className="bg-slate-900 border-2 border-[#fc8019] rounded-3xl p-4 space-y-3 shadow-2xl">
-                  <div>
-                    <h4 className="text-sm font-black text-white">Almost There</h4>
-                    <p className="text-xs text-slate-300">
-                      Please Login / Sign Up to place order &amp; sync wallet
-                    </p>
-                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setPendingCheckoutAfterAuth(true);
-                      setAuthMode('login');
-                      setShowAuthModal(true);
-                    }}
-                    className="w-full bg-[#fc8019] hover:bg-amber-400 text-slate-950 py-3 rounded-2xl font-black text-xs sm:text-sm cursor-pointer"
+                    disabled={isPlacingOrder}
+                    onClick={() => handleOnlinePay('Razorpay Online')}
+                    className="w-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white px-4 py-3.5 rounded-2xl flex items-center justify-between shadow-lg cursor-pointer transition"
                   >
-                    Proceed with Phone Number
+                    <div className="flex items-center gap-2.5">
+                      <CreditCard size={17} className="text-blue-200 shrink-0" />
+                      <span className="font-black text-xs sm:text-sm">Pay with Razorpay</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="bg-white/15 px-2.5 py-1 rounded-full font-black text-xs">
+                        ₹{totalAmount.toFixed(2)}
+                      </span>
+                      <ChevronRight size={15} />
+                    </div>
                   </button>
+
+                  <button
+                    type="button"
+                    disabled={isPlacingOrder}
+                    onClick={() => handleOnlinePay('PhonePe')}
+                    className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-white px-4 py-3 rounded-2xl flex items-center justify-between cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-[11px] flex items-center justify-center shrink-0">
+                        Pe
+                      </span>
+                      <span className="font-extrabold text-xs sm:text-sm">PhonePe</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="bg-emerald-500/15 text-emerald-400 px-2.5 py-0.5 rounded-full font-black text-xs">
+                        ₹{totalAmount.toFixed(2)}
+                      </span>
+                      <ChevronRight size={15} className="text-slate-400" />
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isPlacingOrder}
+                    onClick={() => handleOnlinePay('Google Pay / GPay')}
+                    className="w-full bg-slate-800/90 hover:bg-slate-800 border border-slate-700/80 text-white px-4 py-3 rounded-2xl flex items-center justify-between cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-6 h-6 rounded-lg bg-white text-slate-900 font-black text-xs flex items-center justify-center shrink-0">
+                        G
+                      </span>
+                      <span className="font-extrabold text-xs sm:text-sm">Google Pay / GPay</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="bg-emerald-500/15 text-emerald-400 px-2.5 py-0.5 rounded-full font-black text-xs">
+                        ₹{totalAmount.toFixed(2)}
+                      </span>
+                      <ChevronRight size={15} className="text-slate-400" />
+                    </div>
+                  </button>
+
+                  {/* UPI / UPI ID Box */}
+                  <div className="bg-slate-950/70 border border-slate-800 p-3.5 rounded-2xl space-y-2.5 pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-amber-400 uppercase text-[11px]">
+                        UPI / UPI ID
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleOnlinePay('UPI QR / Apps')}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <QrCode size={13} /> Open UPI QR / Apps
+                      </button>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={upiIdInput}
+                        onChange={(e) => setUpiIdInput(e.target.value)}
+                        placeholder="Enter UPI ID (e.g. name@ybl)"
+                        className="flex-1 bg-slate-900 border border-slate-700 px-3 py-2.5 rounded-xl outline-none text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={isPlacingOrder}
+                        onClick={handleUpiIdPay}
+                        className="bg-[#fc8019] hover:bg-amber-400 text-slate-950 px-4 py-2.5 rounded-xl font-black text-xs shrink-0 cursor-pointer"
+                      >
+                        Pay ₹{Math.round(totalAmount)}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
+
+                {/* Cash on Delivery (COD) */}
+                <button
+                  type="button"
+                  disabled={isPlacingOrder}
+                  onClick={() => processOrderCompletion('Cash on Delivery (COD)')}
+                  className={`w-full ${darkMode ? 'bg-slate-900/95 hover:bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border px-4 py-3.5 rounded-3xl flex items-center justify-between cursor-pointer transition`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Banknote size={18} className="text-emerald-400 shrink-0" />
+                    <span className="font-black text-white text-xs sm:text-sm">Cash on Delivery (COD)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-amber-400 font-black text-xs">Pay at Doorstep</span>
+                    <span className="text-slate-400 text-xs">⌄</span>
+                  </div>
+                </button>
+              </div>
+            )}
           </div>
         ) : activeTab === 'home' && !selectedCategory ? (
 
@@ -3070,62 +3331,99 @@ const [referralHistory, setReferralHistory] = useState(() => {
             </button>
             <h3 className="text-xs font-black uppercase text-slate-400">{selectedCategory} Stores</h3>
 
-            {filteredShops.length === 0 ? (
-              <p className="text-xs text-slate-400 text-center py-12">No {selectedCategory} stores available right now.</p>
+                       {filteredShops.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-12">
+                No {selectedCategory} stores available right now.
+              </p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredShops.map((shop) => {
-                  const isFav = favorites.some((f) => String(f.id) === String(shop.id));
-                  const shopOpen = isShopOpenNow(shop);
-                  const cleanAddr = formatCleanShopAddress(shop.address, 'Ichapuram, Srikakulam, Andhra Pradesh');
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredShops.slice(0, visibleShopCount).map((shop) => {
+                    const isFav = favorites.some((f) => String(f.id) === String(shop.id));
+                    const shopOpen = isShopOpenNow(shop);
+                    const cleanAddr = formatCleanShopAddress(
+                      shop.address,
+                      'Ichapuram, Srikakulam, Andhra Pradesh'
+                    );
 
-                  return (
-                    <div
-                      key={shop.id}
-                      onClick={() => {
-                        if (!shopOpen) {
-                          toast.error('❌ This shop is currently closed!');
-                          return;
-                        }
-                        setSelectedShop(shop);
-                      }}
-                      className={`${darkMode ? 'bg-slate-900 border-slate-800 hover:border-[#fc8019]' : 'bg-white border-gray-200'} border p-4 rounded-3xl flex items-center justify-between gap-3 cursor-pointer transition relative overflow-hidden ${!shopOpen ? 'opacity-80' : ''}`}
-                    >
-                      {!shopOpen && (
-                        <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-[1px] flex items-center justify-center z-20 pointer-events-none">
-                          <span className="bg-rose-600 text-white font-black px-3.5 py-1 rounded-full text-[11px] uppercase shadow-lg">
-                            SHOP CLOSED ❌
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-3 min-w-0">
-                        <ShopCardAutoMedia shop={shop} fallbackCategory={selectedCategory} />
-                        <div className="min-w-0 space-y-0.5">
-                          <h4 className="font-black text-sm text-[#fc8019] truncate">{shop.shopName || shop.name}</h4>
-                          <p className="text-xs text-slate-400 truncate">{cleanAddr}</p>
-                          <p className={`text-[10px] font-black uppercase ${shopOpen ? 'text-emerald-400' : 'text-rose-400'}`}>
-                            {shopOpen ? 'OPEN NOW' : 'CLOSED'}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setFavorites(isFav ? favorites.filter((f) => f.id !== shop.id) : [...favorites, shop]);
+                    return (
+                      <div
+                        key={shop.id}
+                        onClick={() => {
+                          if (!shopOpen) {
+                            toast.error('❌ This shop is currently closed!');
+                            return;
+                          }
+                          setSelectedShop(shop);
                         }}
-                        className="p-2 text-rose-400 cursor-pointer shrink-0 z-30"
+                        className={`${
+                          darkMode
+                            ? 'bg-slate-900 border-slate-800 hover:border-[#fc8019]'
+                            : 'bg-white border-gray-200'
+                        } border p-4 rounded-3xl flex items-center justify-between gap-3 cursor-pointer transition relative overflow-hidden ${
+                          !shopOpen ? 'opacity-80' : ''
+                        }`}
                       >
-                        <Heart size={18} fill={isFav ? 'currentColor' : 'none'} />
-                      </button>
-                    </div>
-                  );
-                })}
+                        {!shopOpen && (
+                          <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-[1px] flex items-center justify-center z-20 pointer-events-none">
+                            <span className="bg-rose-600 text-white font-black px-3.5 py-1 rounded-full text-[11px] uppercase shadow-lg">
+                              SHOP CLOSED ❌
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ShopCardAutoMedia shop={shop} fallbackCategory={selectedCategory} />
+                          <div className="min-w-0 space-y-0.5">
+                            <h4 className="font-black text-sm text-[#fc8019] truncate">
+                              {shop.shopName || shop.name}
+                            </h4>
+                            <p className="text-xs text-slate-400 truncate">{cleanAddr}</p>
+                            <p
+                              className={`text-[10px] font-black uppercase ${
+                                shopOpen ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {shopOpen ? 'OPEN NOW' : 'CLOSED'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFavorites(
+                              isFav
+                                ? favorites.filter((f) => f.id !== shop.id)
+                                : [...favorites, shop]
+                            );
+                          }}
+                          className="p-2 text-rose-400 cursor-pointer shrink-0 z-30"
+                        >
+                          <Heart size={18} fill={isFav ? 'currentColor' : 'none'} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {filteredShops.length > visibleShopCount && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleShopCount((prev) => prev + 6)}
+                      className="bg-slate-800 hover:bg-[#fc8019] text-amber-300 hover:text-slate-950 border border-amber-500/30 px-4 py-2 rounded-2xl text-xs font-black cursor-pointer transition"
+                    >
+                      Load More Stores ({filteredShops.length - visibleShopCount} more)
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
         ) : selectedShop ? (
+
           <div className="space-y-4">
             <button
               type="button"
@@ -3135,7 +3433,7 @@ const [referralHistory, setReferralHistory] = useState(() => {
               <ArrowLeft size={14} /> Back to Stores
             </button>
 
-            <div className="bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 p-5 rounded-3xl space-y-1">
+                       <div className="bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 p-5 rounded-3xl space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-lg font-black truncate">{selectedShop.shopName || selectedShop.name}</h3>
                 <span
@@ -3151,114 +3449,185 @@ const [referralHistory, setReferralHistory] = useState(() => {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              {backendFoodItems
-                .filter((item) => String(item.shopId ?? item.restaurantId ?? '') === String(selectedShop.id))
-                .map((item, idx) => {
-                  const itemId = item.id || idx;
-                  const itemName = item.itemName || item.name || 'Item';
-                  const basePrice = Number(item.price || 0);
-                  const itemOpen = isShopOpenNow(selectedShop) && isMenuItemOpenNow(item);
-                  const variants = getMenuItemVariants(item, selectedShop?.category);
-                  const hasVariants = variants.length > 0;
-                  const isExpanded = String(expandedWeightItemId) === String(itemId);
-                  const directCartItem = cart.find((c) => String(c.id) === String(itemId));
+            {(() => {
+              const shopMenuSource =
+                selectedShopItems.length > 0
+                  ? selectedShopItems
+                  : backendFoodItems.filter(
+                      (item) =>
+                        String(item.shopId ?? item.restaurantId ?? '') ===
+                        String(selectedShop.id)
+                    );
+              const visibleShopItems = shopMenuSource.slice(0, visibleItemCount);
 
-                  const addVariantToCart = (label, priceVal, vKey = '') => {
-                    if (!itemOpen) {
-                      toast.error(`${itemName} is currently closed.`);
-                      return;
-                    }
-                    const entryId = vKey ? `${itemId}__${vKey}` : itemId;
-                    const fullName = vKey ? `${itemName} (${label})` : itemName;
-                    const existing = cart.find((c) => String(c.id) === String(entryId));
-                    if (existing) {
-                      setCart(cart.map((c) => (String(c.id) === String(entryId) ? { ...c, qty: c.qty + 1 } : c)));
-                    } else {
-                      setCart([...cart, { id: entryId, name: fullName, price: Number(priceVal || 0), qty: 1, shopId: selectedShop.id }]);
-                    }
-                    toast.success(`Added ${fullName}`);
-                  };
+              return (
+                <div className="space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                    {visibleShopItems.map((item, idx) => {
+                      const itemId = item.id || idx;
+                      const itemName = item.itemName || item.name || 'Item';
+                      const basePrice = Number(item.price || 0);
+                      const itemOpen = isShopOpenNow(selectedShop) && isMenuItemOpenNow(item);
+                      const variants = getMenuItemVariants(item, selectedShop?.category);
+                      const hasVariants = variants.length > 0;
+                      const isExpanded = String(expandedWeightItemId) === String(itemId);
+                      const directCartItem = cart.find((c) => String(c.id) === String(itemId));
 
-                  return (
-                    <div
-                      key={itemId}
-                      className={`${darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-gray-200'} border p-3.5 rounded-2xl flex flex-col gap-2.5 ${!itemOpen ? 'opacity-65' : ''}`}
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <img
-                            src={resolveMediaUrl(item.imageUrl || item.image || item.photoUrl, FALLBACK_FOOD_IMG)}
-                            alt={itemName}
-                            loading="lazy"
-                            onError={(e) => {
-                              if (e.currentTarget.src !== FALLBACK_FOOD_IMG) {
-                                e.currentTarget.src = FALLBACK_FOOD_IMG;
-                              }
-                            }}
-                            className="w-16 h-16 rounded-2xl object-cover shrink-0 border border-slate-700 bg-slate-800"
-                          />
-                          <div className="min-w-0">
-                            <p className="font-black text-xs sm:text-sm truncate">{itemName}</p>
-                            <p className="text-xs font-black text-[#fc8019]">₹{basePrice}</p>
-                          </div>
-                        </div>
+                      const addVariantToCart = (label, priceVal, vKey = '') => {
+                        if (!itemOpen) {
+                          toast.error(`${itemName} is currently closed.`);
+                          return;
+                        }
+                        const entryId = vKey ? `${itemId}__${vKey}` : itemId;
+                        const fullName = vKey ? `${itemName} (${label})` : itemName;
+                        const existing = cart.find((c) => String(c.id) === String(entryId));
+                        if (existing) {
+                          setCart(
+                            cart.map((c) =>
+                              String(c.id) === String(entryId) ? { ...c, qty: c.qty + 1 } : c
+                            )
+                          );
+                        } else {
+                          setCart([
+                            ...cart,
+                            {
+                              id: entryId,
+                              name: fullName,
+                              price: Number(priceVal || 0),
+                              qty: 1,
+                              shopId: selectedShop.id,
+                            },
+                          ]);
+                        }
+                        toast.success(`Added ${fullName}`);
+                      };
 
-                        {!itemOpen ? (
-                          <span className="bg-rose-500/15 text-rose-400 border border-rose-500/30 px-3 py-1.5 rounded-xl font-black text-[11px] uppercase shrink-0">
-                            Closed
-                          </span>
-                        ) : !hasVariants && directCartItem ? (
-                          <div className="flex items-center bg-[#fc8019] text-slate-950 rounded-xl px-2.5 py-1.5 gap-2 font-black text-xs shrink-0">
-                            <button type="button" onClick={() => setCart(cart.map((c) => (String(c.id) === String(itemId) ? { ...c, qty: c.qty - 1 } : c)).filter((c) => c.qty > 0))} className="cursor-pointer">
-                              <Minus size={12} />
-                            </button>
-                            <span>{directCartItem.qty}</span>
-                            <button type="button" onClick={() => setCart(cart.map((c) => (String(c.id) === String(itemId) ? { ...c, qty: c.qty + 1 } : c)))} className="cursor-pointer">
-                              <Plus size={12} />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (hasVariants) {
-                                setExpandedWeightItemId(isExpanded ? null : itemId);
-                              } else {
-                                addVariantToCart(itemName, basePrice, '');
-                              }
-                            }}
-                            className="bg-slate-800 hover:bg-[#fc8019] text-[#fc8019] hover:text-slate-950 px-3.5 py-2 rounded-xl font-black text-xs cursor-pointer transition shrink-0"
-                          >
-                            {hasVariants && isExpanded ? 'CLOSE' : 'ADD +'}
-                          </button>
-                        )}
-                      </div>
+                      return (
+                        <div
+                          key={itemId}
+                          className={`${
+                            darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-gray-200'
+                          } border p-3.5 rounded-2xl flex flex-col gap-2.5 ${!itemOpen ? 'opacity-65' : ''}`}
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <img
+                                src={resolveMediaUrl(
+                                  item.imageUrl || item.image || item.photoUrl,
+                                  FALLBACK_FOOD_IMG
+                                )}
+                                alt={itemName}
+                                loading="lazy"
+                                onError={(e) => {
+                                  if (e.currentTarget.src !== FALLBACK_FOOD_IMG) {
+                                    e.currentTarget.src = FALLBACK_FOOD_IMG;
+                                  }
+                                }}
+                                className="w-16 h-16 rounded-2xl object-cover shrink-0 border border-slate-700 bg-slate-800"
+                              />
+                              <div className="min-w-0">
+                                <p className="font-black text-xs sm:text-sm truncate">{itemName}</p>
+                                <p className="text-xs font-black text-[#fc8019]">₹{basePrice}</p>
+                              </div>
+                            </div>
 
-                      {itemOpen && hasVariants && isExpanded && (
-                        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
-                          {variants.map((v) => {
-                            const vCart = cart.find((c) => String(c.id) === String(`${itemId}__${v.key}`));
-                            return (
+                            {!itemOpen ? (
+                              <span className="bg-rose-500/15 text-rose-400 border border-rose-500/30 px-3 py-1.5 rounded-xl font-black text-[11px] uppercase shrink-0">
+                                Closed
+                              </span>
+                            ) : !hasVariants && directCartItem ? (
+                              <div className="flex items-center bg-[#fc8019] text-slate-950 rounded-xl px-2.5 py-1.5 gap-2 font-black text-xs shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCart(
+                                      cart
+                                        .map((c) =>
+                                          String(c.id) === String(itemId) ? { ...c, qty: c.qty - 1 } : c
+                                        )
+                                        .filter((c) => c.qty > 0)
+                                    )
+                                  }
+                                  className="cursor-pointer"
+                                >
+                                  <Minus size={12} />
+                                </button>
+                                <span>{directCartItem.qty}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCart(
+                                      cart.map((c) =>
+                                        String(c.id) === String(itemId) ? { ...c, qty: c.qty + 1 } : c
+                                      )
+                                    )
+                                  }
+                                  className="cursor-pointer"
+                                >
+                                  <Plus size={12} />
+                                </button>
+                              </div>
+                            ) : (
                               <button
-                                key={v.key}
                                 type="button"
                                 onClick={() => {
-                                  setSelectedItemVariants((prev) => ({ ...prev, [itemId]: v.key }));
-                                  addVariantToCart(v.label, v.price, v.key);
+                                  if (hasVariants) {
+                                    setExpandedWeightItemId(isExpanded ? null : itemId);
+                                  } else {
+                                    addVariantToCart(itemName, basePrice, '');
+                                  }
                                 }}
-                                className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 cursor-pointer"
+                                className="bg-slate-800 hover:bg-[#fc8019] text-[#fc8019] hover:text-slate-950 px-3.5 py-2 rounded-xl font-black text-xs cursor-pointer transition shrink-0"
                               >
-                                + {v.label} (₹{v.price}){vCart ? ` • ${vCart.qty}` : ''}
+                                {hasVariants && isExpanded ? 'CLOSE' : 'ADD +'}
                               </button>
-                            );
-                          })}
+                            )}
+                          </div>
+
+                          {itemOpen && hasVariants && isExpanded && (
+                            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
+                              {variants.map((v) => {
+                                const vCart = cart.find(
+                                  (c) => String(c.id) === String(`${itemId}__${v.key}`)
+                                );
+                                return (
+                                  <button
+                                    key={v.key}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedItemVariants((prev) => ({
+                                        ...prev,
+                                        [itemId]: v.key,
+                                      }));
+                                      addVariantToCart(v.label, v.price, v.key);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 cursor-pointer"
+                                  >
+                                    + {v.label} (₹{v.price}){vCart ? ` • ${vCart.qty}` : ''}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                      )}
+                      );
+                    })}
+                  </div>
+
+                  {shopMenuSource.length > visibleItemCount && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleItemCount((prev) => prev + 12)}
+                        className="bg-slate-800 hover:bg-[#fc8019] text-amber-300 hover:text-slate-950 border border-amber-500/30 px-4 py-2 rounded-2xl text-xs font-black cursor-pointer transition"
+                      >
+                        Load More Items ({shopMenuSource.length - visibleItemCount} more)
+                      </button>
                     </div>
-                  );
-                })}
-            </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         ) : activeTab === 'wallet' ? (
           <div className="space-y-4 max-w-xl mx-auto text-xs">
