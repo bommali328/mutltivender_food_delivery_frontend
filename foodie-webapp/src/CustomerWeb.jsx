@@ -4100,15 +4100,20 @@ const [referralHistory, setReferralHistory] = useState(() => {
             
       </main>
 
-      {/* Support Chat Button */}
-      <button
-        type="button"
-        onClick={() => setChatOpen(!chatOpen)}
-        className="fixed right-4 sm:right-6 bottom-20 z-40 bg-emerald-600 hover:bg-emerald-500 text-white p-3.5 rounded-full shadow-xl cursor-pointer"
+                 {/* Support Chat Button */}
+      <a
+        href={`https://wa.me/917893521159?text=${encodeURIComponent(
+          `Thank you for choosing Foodiee! I need help.${address?.mobile ? ` (Mobile: ${address.mobile})` : ''}`
+        )}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="fixed right-4 sm:right-6 bottom-20 z-40 bg-emerald-600 hover:bg-emerald-500 text-white p-3.5 rounded-full shadow-xl cursor-pointer flex items-center justify-center"
         title="Support Chat"
       >
         <MessageCircle size={18} />
-      </button>
+      </a>
+
+
 
       {chatOpen && (
         <div className="fixed right-4 sm:right-6 bottom-32 z-50 w-[calc(100vw-2rem)] max-w-xs sm:max-w-sm bg-slate-900 border border-slate-700 rounded-3xl p-3.5 space-y-2.5 text-xs shadow-2xl">
