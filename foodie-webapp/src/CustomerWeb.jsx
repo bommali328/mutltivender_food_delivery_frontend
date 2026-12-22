@@ -224,27 +224,53 @@ const STORE_SLIDE_SETS = {
   MEDICINE: [heroImg, grocery2, grocery5],
   PUJA: [sweet1, sweet3, sweet5, heroImg],
 };
-
 const getMenuItemVariants = (item, shopCategory = '') => {
-  const basePrice = Number(item?.price || 0);
-  const p1Kg = Number(item?.price1Kg ?? item?.price_1kg ?? 0);
-  const p500 = Number(item?.price500g ?? item?.price_500g ?? 0);
-  const p250 = Number(item?.price250g ?? item?.price_250g ?? 0);
-  const p100 = Number(item?.price100g ?? item?.price_100g ?? 0);
-  const pHalf = Number(item?.halfPlatePrice ?? item?.half_plate_price ?? 0);
+  const catText = `${shopCategory || ''} ${item?.category || ''} ${item?.shopCategory || ''}`.toUpperCase();
 
-  // Shop owner explicitly weight/gram prices set chestene variants chupinchali
-  const gramVariants = [];
-  if (p1Kg > 0) gramVariants.push({ key: '1KG', label: '1 kg', price: p1Kg });
-  if (p500 > 0) gramVariants.push({ key: '500G', label: '500 grams', price: p500 });
-  if (p250 > 0) gramVariants.push({ key: '250G', label: '250 grams', price: p250 });
-  if (p100 > 0) gramVariants.push({ key: '100G', label: '100 grams', price: p100 });
+  // Food, Medicine, Puja Samagri లో weight/gram variants చూపించకూడదు
+  const isBlockedForWeights =
+    catText.includes('FOOD') ||
+    catText.includes('RESTAURANT') ||
+    catText.includes('TIFFIN') ||
+    catText.includes('MEDICINE') ||
+    catText.includes('PHARMACY') ||
+    catText.includes('MEDICAL') ||
+    catText.includes('PUJA') ||
+    catText.includes('POOJA');
 
-  if (gramVariants.length > 0) {
-    return gramVariants;
+  if (isBlockedForWeights) {
+    return [];
   }
 
-  // Shop owner half-plate price set chestene Full/Half chupinchali
+  const toPosNum = (v) => {
+    if (v === null || v === undefined || v === '') return 0;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  const basePrice = toPosNum(item?.price);
+  const p1Kg = toPosNum(item?.price1Kg ?? item?.price_1kg ?? item?.price1kg);
+  const p500 = toPosNum(
+    item?.price500g ??
+      item?.price_500g ??
+      item?.price500G ??
+      item?.halfKgPrice ??
+      item?.half_kg_price
+  );
+  const p250 = toPosNum(item?.price250g ?? item?.price_250g ?? item?.price250G);
+  const p100 = toPosNum(item?.price100g ?? item?.price_100g ?? item?.price100G);
+  const pHalf = toPosNum(item?.halfPlatePrice ?? item?.half_plate_price);
+
+  const weightVariants = [];
+  if (p1Kg > 0) weightVariants.push({ key: '1KG', label: '1 kg', price: p1Kg });
+  if (p500 > 0) weightVariants.push({ key: '500G', label: '1/2 kg (500g)', price: p500 });
+  if (p250 > 0) weightVariants.push({ key: '250G', label: '1/4 kg (250g)', price: p250 });
+  if (p100 > 0) weightVariants.push({ key: '100G', label: '100g', price: p100 });
+
+  if (weightVariants.length > 0) {
+    return weightVariants;
+  }
+
   if (pHalf > 0 && basePrice > 0) {
     return [
       { key: 'FULL', label: 'Full Plate', price: basePrice },
@@ -252,13 +278,12 @@ const getMenuItemVariants = (item, shopCategory = '') => {
     ];
   }
 
-  // Optional: backend variants array/object vachina support
   if (Array.isArray(item?.variants) && item.variants.length > 0) {
     return item.variants
       .map((v, i) => ({
         key: String(v?.key || v?.label || `V_${i}`),
         label: String(v?.label || v?.name || v?.key || 'Variant'),
-        price: Number(v?.price || 0),
+        price: toPosNum(v?.price),
       }))
       .filter((v) => v.price > 0);
   }
@@ -3569,18 +3594,26 @@ const [referralHistory, setReferralHistory] = useState(() => {
                               </div>
                             ) : (
                               <button
-                                type="button"
-                                onClick={() => {
-                                  if (hasVariants) {
-                                    setExpandedWeightItemId(isExpanded ? null : itemId);
-                                  } else {
-                                    addVariantToCart(itemName, basePrice, '');
-                                  }
-                                }}
-                                className="bg-slate-800 hover:bg-[#fc8019] text-[#fc8019] hover:text-slate-950 px-3.5 py-2 rounded-xl font-black text-xs cursor-pointer transition shrink-0"
-                              >
-                                {hasVariants && isExpanded ? 'CLOSE' : 'ADD +'}
-                              </button>
+  type="button"
+  onClick={() => {
+    if (hasVariants) {
+      setExpandedWeightItemId(isExpanded ? null : itemId);
+    } else {
+      addVariantToCart(itemName, basePrice, '');
+    }
+  }}
+  className="bg-slate-800 hover:bg-[#fc8019] text-[#fc8019] hover:text-slate-950 px-3.5 py-2 rounded-xl font-black text-xs cursor-pointer transition shrink-0 inline-flex items-center gap-1"
+>
+  {hasVariants ? (
+    <>
+      <span>{isExpanded ? 'CLOSE' : 'ADD'}</span>
+      <span aria-hidden="true">{isExpanded ? '▴' : '▾'}</span>
+    </>
+  ) : (
+    'ADD +'
+  )}
+</button>
+
                             )}
                           </div>
 
