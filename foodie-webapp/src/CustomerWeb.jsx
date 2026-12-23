@@ -291,6 +291,43 @@ const getMenuItemVariants = (item, shopCategory = '') => {
   return [];
 };
 
+const getAllowedCartGroup = (rawCategory = '') => {
+  const c = String(rawCategory || '').toUpperCase();
+  const isAllowedCombo =
+    c.includes('FRUIT') ||
+    c.includes('BANANA') ||
+    c.includes('APPLE') ||
+    c.includes('ORANGE') ||
+    c.includes('VEG') ||
+    c.includes('PUJA') ||
+    c.includes('POOJA');
+
+  return isAllowedCombo ? 'FRUITS_VEG_PUJA' : `SINGLE_${c || 'DEFAULT'}`;
+};
+
+const canAddItemToCart = (cartItems, incomingShop, incomingItem, selectedCategory) => {
+  if (!Array.isArray(cartItems) || cartItems.length === 0) return true;
+
+  const incomingShopId = String(incomingShop?.id ?? incomingItem?.shopId ?? '');
+  const existingShopId = String(cartItems[0]?.shopId ?? '');
+
+  if (incomingShopId && existingShopId && incomingShopId === existingShopId) {
+    return true;
+  }
+
+  const incomingCategory =
+    incomingItem?.category ||
+    incomingShop?.category ||
+    incomingShop?.shopCategory ||
+    selectedCategory ||
+    '';
+  const existingCategory = cartItems[0]?.category || '';
+
+  const incomingGroup = getAllowedCartGroup(incomingCategory);
+  const existingGroup = getAllowedCartGroup(existingCategory);
+
+  return incomingGroup === 'FRUITS_VEG_PUJA' && existingGroup === 'FRUITS_VEG_PUJA';
+};
 
 const calculateDistanceKm = (lat1, lon1, lat2, lon2) => {
   if (!lat1 || !lon1 || !lat2 || !lon2) return 2.0;
@@ -3489,43 +3526,71 @@ const [referralHistory, setReferralHistory] = useState(() => {
                 <div className="space-y-3.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                     {visibleShopItems.map((item, idx) => {
-                      const itemId = item.id || idx;
-                      const itemName = item.itemName || item.name || 'Item';
-                      const basePrice = Number(item.price || 0);
-                      const itemOpen = isShopOpenNow(selectedShop) && isMenuItemOpenNow(item);
-                      const variants = getMenuItemVariants(item, selectedShop?.category);
-                      const hasVariants = variants.length > 0;
-                      const isExpanded = String(expandedWeightItemId) === String(itemId);
-                      const directCartItem = cart.find((c) => String(c.id) === String(itemId));
+  const itemId = item.id || idx;
+  const itemName = item.itemName || item.name || 'Item';
+  const basePrice = Number(item.price || 0);
+  const itemOpen = isShopOpenNow(selectedShop) && isMenuItemOpenNow(item);
+  const variants = getMenuItemVariants(
+    item,
+    selectedShop?.category || selectedShop?.shopCategory || ''
+  );
+  const hasVariants = variants.length > 0;
+  const isExpanded = String(expandedWeightItemId) === String(itemId);
+  const directCartItem = cart.find((c) => String(c.id) === String(itemId));
 
-                      const addVariantToCart = (label, priceVal, vKey = '') => {
-                        if (!itemOpen) {
-                          toast.error(`${itemName} is currently closed.`);
-                          return;
-                        }
-                        const entryId = vKey ? `${itemId}__${vKey}` : itemId;
-                        const fullName = vKey ? `${itemName} (${label})` : itemName;
-                        const existing = cart.find((c) => String(c.id) === String(entryId));
-                        if (existing) {
-                          setCart(
-                            cart.map((c) =>
-                              String(c.id) === String(entryId) ? { ...c, qty: c.qty + 1 } : c
-                            )
-                          );
-                        } else {
-                          setCart([
-                            ...cart,
-                            {
-                              id: entryId,
-                              name: fullName,
-                              price: Number(priceVal || 0),
-                              qty: 1,
-                              shopId: selectedShop.id,
-                            },
-                          ]);
-                        }
-                        toast.success(`Added ${fullName}`);
-                      };
+  const addVariantToCart = (label, priceVal, vKey = '') => {
+    if (!itemOpen) {
+      toast.error(`${itemName} is currently closed.`);
+      return;
+    }
+
+    const resolvedCategory =
+      item?.category ||
+      selectedShop?.category ||
+      selectedShop?.shopCategory ||
+      selectedCategory ||
+      '';
+
+    if (
+      !canAddItemToCart(
+        cart,
+        selectedShop,
+        { ...item, category: resolvedCategory },
+        selectedCategory
+      )
+    ) {
+      toast.error(
+        'Fruits, Vegetables & Puja Samagri మాత్రమే కలిసి యాడ్ చేయొచ్చు. మిగిలిన ఐటమ్స్ కోసం ముందుగా Cart క్లియర్ చేయండి.'
+      );
+      return;
+    }
+
+    const entryId = vKey ? `${itemId}__${vKey}` : itemId;
+    const fullName = vKey ? `${itemName} (${label})` : itemName;
+    const existing = cart.find((c) => String(c.id) === String(entryId));
+
+    if (existing) {
+      setCart((prev) =>
+        prev.map((c) =>
+          String(c.id) === String(entryId) ? { ...c, qty: c.qty + 1 } : c
+        )
+      );
+    } else {
+      setCart((prev) => [
+        ...prev,
+        {
+          id: entryId,
+          name: fullName,
+          price: Number(priceVal || 0),
+          qty: 1,
+          shopId: selectedShop.id,
+          category: resolvedCategory,
+        },
+      ]);
+    }
+    toast.success(`Added ${fullName}`);
+  };
+
 
                       return (
                         <div
@@ -3617,27 +3682,73 @@ const [referralHistory, setReferralHistory] = useState(() => {
                             )}
                           </div>
 
-                          {itemOpen && hasVariants && isExpanded && (
-                            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
+                         {itemOpen && hasVariants && isExpanded && (
+                            <div className="flex flex-col gap-2 pt-2.5 border-t border-slate-800">
                               {variants.map((v) => {
-                                const vCart = cart.find(
-                                  (c) => String(c.id) === String(`${itemId}__${v.key}`)
-                                );
+                                const vEntryId = `${itemId}__${v.key}`;
+                                const vCart = cart.find((c) => String(c.id) === String(vEntryId));
+                                const vQty = Number(vCart?.qty || 0);
+
                                 return (
-                                  <button
+                                  <div
                                     key={v.key}
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedItemVariants((prev) => ({
-                                        ...prev,
-                                        [itemId]: v.key,
-                                      }));
-                                      addVariantToCart(v.label, v.price, v.key);
-                                    }}
-                                    className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 cursor-pointer"
+                                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-800/90 border border-slate-700/70"
                                   >
-                                    + {v.label} (₹{v.price}){vCart ? ` • ${vCart.qty}` : ''}
-                                  </button>
+                                    <span className="text-[11px] sm:text-xs font-black text-amber-300 truncate">
+                                      {v.label} (₹{v.price})
+                                    </span>
+
+                                    {vQty > 0 ? (
+                                      <div className="flex items-center bg-[#fc8019] text-slate-950 rounded-lg px-2 py-1 gap-2.5 font-black text-xs shrink-0">
+                                        <button
+                                          type="button"
+                                          aria-label={`Decrease ${v.label}`}
+                                          onClick={() =>
+                                            setCart((prev) =>
+                                              prev
+                                                .map((c) =>
+                                                  String(c.id) === String(vEntryId) ? { ...c, qty: c.qty - 1 } : c
+                                                )
+                                                .filter((c) => c.qty > 0)
+                                            )
+                                          }
+                                          className="cursor-pointer"
+                                        >
+                                          <Minus size={12} />
+                                        </button>
+                                        <span className="min-w-[14px] text-center">{vQty}</span>
+                                        <button
+                                          type="button"
+                                          aria-label={`Increase ${v.label}`}
+                                          onClick={() => {
+                                            setSelectedItemVariants((prev) => ({
+                                              ...prev,
+                                              [itemId]: v.key,
+                                            }));
+                                            addVariantToCart(v.label, v.price, v.key);
+                                          }}
+                                          className="cursor-pointer"
+                                        >
+                                          <Plus size={12} />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedItemVariants((prev) => ({
+                                            ...prev,
+                                            [itemId]: v.key,
+                                          }));
+                                          addVariantToCart(v.label, v.price, v.key);
+                                        }}
+                                        className="bg-slate-900 hover:bg-[#fc8019] text-[#fc8019] hover:text-slate-950 border border-[#fc8019]/40 px-2.5 py-1 rounded-lg font-black text-xs inline-flex items-center gap-1 cursor-pointer transition shrink-0"
+                                      >
+                                        <Plus size={12} />
+                                        <span>Add</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 );
                               })}
                             </div>
