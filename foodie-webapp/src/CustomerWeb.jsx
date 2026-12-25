@@ -4355,7 +4355,7 @@ const [referralHistory, setReferralHistory] = useState(() => {
             className={`flex flex-col items-center gap-0.5 cursor-pointer ${activeTab === 'refer' ? 'text-[#fc8019]' : ''}`}
           >
             <Gift size={17} />
-            <span>Refer & earn</span>
+            <span>Refer & Earn</span>
           </button>
 
           <button
